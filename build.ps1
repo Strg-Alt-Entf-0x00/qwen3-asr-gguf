@@ -80,10 +80,37 @@ $buildType = $Backend.ToUpperInvariant()
 New-Item -ItemType Directory -Force $buildDirectory, $logsDirectory | Out-Null
 
 $timestamp = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
+$masterLog = Join-Path $logsDirectory "${timestamp}_build.log"
 $configureLog = Join-Path $logsDirectory "${timestamp}_configure_$buildType.log"
 $buildStage = if ($Target) { "build-$Target" } else { "build" }
 $buildLog = Join-Path $logsDirectory "${timestamp}_${buildStage}_$buildType.log"
 $testLog = Join-Path $logsDirectory "${timestamp}_ctest_$buildType.log"
+$script:BuildStage = "build"
+$script:LogWriter = New-Object System.IO.StreamWriter(
+    $masterLog, $false, (New-Object System.Text.UTF8Encoding($false)))
+$script:LogWriter.AutoFlush = $true
+
+function Write-BuildLog {
+    param(
+        [string]$Message,
+        [string]$Level = "INFO ",
+        [string]$Stage = $script:BuildStage
+    )
+
+    $now = [DateTimeOffset]::Now
+    $line = "[$($now.ToString('yyyy-MM-dd'))] [$($now.ToString('HH:mm:ss.fffzzz'))] " +
+        "[$($Level.PadRight(5))] [$Stage] $Message"
+    $script:LogWriter.WriteLine($line)
+    [Console]::Out.WriteLine($Message)
+}
+
+Write-BuildLog -Message "Qwen3 ASR build started; configuration=$Configuration; backend=$Backend; package=$Package; log=$masterLog" -Level "START" -Stage "build"
+trap {
+    Write-BuildLog -Message $_.Exception.Message -Level "ERROR" -Stage $script:BuildStage
+    Write-BuildLog -Message "Build finished with failure [exit=1]" -Level "FAILED" -Stage "build"
+    $script:LogWriter.Dispose()
+    exit 1
+}
 
 $configureArguments = @(
     "-S", $projectRoot,
@@ -98,13 +125,18 @@ if (-not [string]::IsNullOrWhiteSpace($CudaArchitectures)) {
 }
 
 Write-Output "Configuring $Configuration $Backend build..."
+$script:BuildStage = "cmake"
+Write-BuildLog -Message "Running CMake configure; detailed output: $configureLog" -Stage "cmake"
 & cmake @configureArguments *> $configureLog
 if ($LASTEXITCODE -ne 0) {
     Get-Content $configureLog -Tail 100
     throw "CMake configure failed; see $configureLog"
 }
+Write-BuildLog -Message "Configure completed successfully [exit=0]" -Level "SUCCESS" -Stage "cmake"
 
 Write-Output "Building project..."
+$script:BuildStage = "compile"
+Write-BuildLog -Message "Running CMake build; detailed output: $buildLog" -Stage "compile"
 $buildArguments = @("--build", $buildDirectory, "--config", $Configuration, "--parallel")
 if ($Target) {
     $buildArguments += @("--target", $Target)
@@ -114,14 +146,18 @@ if ($LASTEXITCODE -ne 0) {
     Get-Content $buildLog -Tail 120
     throw "Build failed; see $buildLog"
 }
+Write-BuildLog -Message "Build completed successfully [exit=0]" -Level "SUCCESS" -Stage "compile"
 
 if (-not $Target) {
     Write-Output "Running CTest..."
+    $script:BuildStage = "test"
+    Write-BuildLog -Message "Running CTest; detailed output: $testLog" -Stage "test"
     & ctest --test-dir $buildDirectory --build-config $Configuration --output-on-failure *> $testLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content $testLog -Tail 120
         throw "CTest failed; see $testLog"
     }
+    Write-BuildLog -Message "CTest completed successfully [exit=0]" -Level "SUCCESS" -Stage "test"
 }
 
 if ($Install -or $Package) {
@@ -130,11 +166,14 @@ if ($Install -or $Package) {
     }
     $installLog = Join-Path $logsDirectory "${timestamp}_install_$buildType.log"
     Write-Output "Installing qwen3_asr component..."
+    $script:BuildStage = "install"
+    Write-BuildLog -Message "Installing qwen3_asr component; detailed output: $installLog" -Stage "install"
     & cmake --install $buildDirectory --config $Configuration --component qwen3_asr --prefix $installPrefix *> $installLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content $installLog -Tail 120
         throw "Install failed; see $installLog"
     }
+    Write-BuildLog -Message "Install completed successfully [exit=0]" -Level "SUCCESS" -Stage "install"
 }
 
 if ($Package) {
@@ -179,25 +218,34 @@ if ($Package) {
     }
 
     Write-Output "Configuring installed-package consumer..."
+    $script:BuildStage = "package-configure"
+    Write-BuildLog -Message "Configuring installed-package consumer; detailed output: $consumerConfigureLog" -Stage "package-configure"
     & cmake @consumerConfigureArguments *> $consumerConfigureLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content $consumerConfigureLog -Tail 100
         throw "Package consumer configure failed; see $consumerConfigureLog"
     }
+    Write-BuildLog -Message "Package consumer configure completed successfully [exit=0]" -Level "SUCCESS" -Stage "package-configure"
 
     Write-Output "Building installed-package consumer..."
+    $script:BuildStage = "package-build"
+    Write-BuildLog -Message "Building installed-package consumer; detailed output: $consumerBuildLog" -Stage "package-build"
     & cmake --build $consumerBuildDirectory --config $Configuration --parallel *> $consumerBuildLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content $consumerBuildLog -Tail 100
         throw "Package consumer build failed; see $consumerBuildLog"
     }
+    Write-BuildLog -Message "Package consumer build completed successfully [exit=0]" -Level "SUCCESS" -Stage "package-build"
 
     Write-Output "Testing installed package..."
+    $script:BuildStage = "package-test"
+    Write-BuildLog -Message "Testing installed package; detailed output: $consumerTestLog" -Stage "package-test"
     & ctest --test-dir $consumerBuildDirectory --build-config $Configuration --output-on-failure *> $consumerTestLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content $consumerTestLog -Tail 100
         throw "Package consumer test failed; see $consumerTestLog"
     }
+    Write-BuildLog -Message "Package consumer tests completed successfully [exit=0]" -Level "SUCCESS" -Stage "package-test"
 
     $temporaryArchivePath = Join-Path $projectRoot ".dist\.$archiveName.$timestamp.tmp.zip"
     try {
@@ -211,6 +259,7 @@ if ($Package) {
         throw
     }
     Write-Output "Release package: $archivePath"
+    Write-BuildLog -Message "Release package created: $archivePath" -Level "SUCCESS" -Stage "package"
 }
 
 if ($RunTarget) {
@@ -227,6 +276,8 @@ if ($RunTarget) {
     }
 
     $runLog = Join-Path $logsDirectory "${timestamp}_run-${Target}_$buildType.log"
+    $script:BuildStage = "run"
+    Write-BuildLog -Message "Running target '$Target'; detailed output: $runLog" -Stage "run"
     Push-Location $projectRoot
     try {
         & $executable.FullName @TargetArguments *> $runLog
@@ -238,7 +289,9 @@ if ($RunTarget) {
         Get-Content $runLog -Tail 120
         throw "Target '$Target' failed; see $runLog"
     }
+    Write-BuildLog -Message "Target '$Target' completed successfully [exit=0]" -Level "SUCCESS" -Stage "run"
 }
 
-Write-Output "Build and requested checks passed."
-Write-Output "Logs: $logsDirectory"
+Write-BuildLog -Message "Build and requested checks passed." -Level "SUCCESS" -Stage "build"
+Write-BuildLog -Message "Logs: $logsDirectory" -Stage "build"
+$script:LogWriter.Dispose()
