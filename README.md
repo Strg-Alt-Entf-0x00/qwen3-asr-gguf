@@ -1,0 +1,215 @@
+# Qwen3-ASR GGUF
+
+Standalone C++20 component for offline Qwen3-ASR transcription and Qwen3
+ForcedAligner word timestamps. The native runtime builds against GGML commit
+`4b326040f9303c302abf1ab9703261be2286b167` (v1.2.0).
+
+## Supported models
+
+- Qwen3-ASR 0.6B and 1.7B
+- Qwen3-ForcedAligner 0.6B
+- GGUF models converted locally from the original Qwen Hugging Face checkpoints
+- Windows/MSVC x64 CPU inference (the default GGML build targets AVX2 rather
+  than the build host's native ISA)
+- CUDA and Vulkan Windows builds, locally smoke-tested on an NVIDIA GeForce
+  RTX 3060; CUDA was built for sm_86, while Vulkan enumerated NVIDIA and AMD
+  adapters
+
+This component does not run an HTTP server or decode audio files in its
+library API. Applications provide normalized mono `float` PCM at 16 kHz.
+Audio decoding, channel conversion, and resampling belong in the host
+application (for example, in `audio-io`).
+
+## Build and test
+
+Requirements: CMake 3.21 or newer and Visual Studio C++ tools on Windows.
+
+```powershell
+.\build.ps1 -Configuration Release
+```
+
+The default is a portable CPU build. Build profiles are explicit and isolated:
+
+```powershell
+.\build.ps1 -Backend CPU
+.\build.ps1 -Backend CUDA -CudaArchitectures 86
+.\build.ps1 -Backend VULKAN
+.\build.ps1 -Configuration Debug -Backend CPU
+```
+
+CUDA requires a compatible CUDA Toolkit/compiler; Vulkan requires the Vulkan
+SDK at build time. These profiles build one selected backend, not every backend
+at once. CUDA packages include the matching cuBLAS runtime DLLs and toolkit
+EULA; users still need a compatible NVIDIA driver and the Microsoft Visual C++
+Redistributable. Vulkan packages require a Vulkan-capable GPU driver and the
+Vulkan loader supplied by that driver, plus the Visual C++ Redistributable.
+When a GPU backend is compiled in, GGML prefers its first GPU device and can
+fall back to CPU. `RuntimeConfig.backend` currently accepts `cpu` only and
+does not select a GPU; runtime device selection is not exposed by the public
+API yet.
+
+Use `-Install` for a local development install or `-Package` to install the
+component, build and run an external CMake consumer smoke test, and create a
+zip in `.dist`. The package includes the GGML runtime libraries needed by the
+selected build. Build and test logs are recorded under `.logs`.
+Package builds refuse to overwrite an existing install prefix or release zip.
+
+```powershell
+.\build.ps1 -Package
+```
+
+For an RTX 30-series CUDA build, select the architecture explicitly. The
+architecture is included in the build directory and package name; omit this
+option to use GGML's broader default architecture set.
+
+```powershell
+.\build.ps1 -Backend CUDA -CudaArchitectures 86 -Package
+.\build.ps1 -Backend VULKAN -Package
+```
+
+For a model-backed smoke test, pass converted GGUF paths. The package consumer
+will load each model and run a short synthetic-audio inference. This can be
+combined with either GPU profile to exercise its runtime:
+
+```powershell
+.\build.ps1 -Backend CUDA -CudaArchitectures 86 -Package `
+  -ModelPath ".models\gguf\qwen3-asr-0.6b-q8_0.gguf" `
+  -AlignerModelPath ".models\gguf\qwen3-forced-aligner-0.6b-q8_0.gguf"
+.\build.ps1 -Backend VULKAN -Package `
+  -ModelPath ".models\gguf\qwen3-asr-0.6b-q8_0.gguf" `
+  -AlignerModelPath ".models\gguf\qwen3-forced-aligner-0.6b-q8_0.gguf"
+```
+
+For a stronger English integration test, provide a real 16 kHz mono WAV and
+its reference transcript. The test checks WER and, when an aligner model is
+provided, verifies aligned words and timestamps against the audio:
+
+```powershell
+.\build.ps1 -Backend CUDA -CudaArchitectures 86 -Package `
+  -ModelPath ".models\gguf\qwen3-asr-0.6b-q8_0.gguf" `
+  -AlignerModelPath ".models\gguf\qwen3-forced-aligner-0.6b-q8_0.gguf" `
+  -ModelTestAudioPath ".\path\to\english-16khz-mono.wav" `
+  -ModelTestTranscript "spoken words from the audio" `
+  -ModelTestMaxWer 0.20
+```
+
+These are execution smoke tests, not speech-quality benchmarks. Local GPU
+validation used CUDA 13.3 with an RTX 3060 (compute capability 8.6), and Vulkan
+enumerated both the NVIDIA and AMD adapters present on that machine; the
+default Vulkan device was used for inference. Other drivers, architectures,
+and systems are not certified by that local test; the hosted CI currently runs
+the CPU profile.
+
+CMake fetches the pinned GGML dependency used by the inference runtime.
+Python is not required to build or use the native component; the optional
+model download helper uses Python, while native GGUF conversion requires no
+Python interpreter.
+
+## Download models
+
+Download the original PyTorch/safetensors checkpoints and convert them locally:
+
+```powershell
+tools-py\qwen3_asr_download_models_py.bat --model all
+tools-py\qwen3_asr_convert_models_gguf.bat --model all
+```
+
+The downloader fetches the official Qwen3-ASR 0.6B, Qwen3-ASR 1.7B, and
+Qwen3-ForcedAligner 0.6B source checkpoints into `.models/py`. The existing
+Python converter wrapper remains available for compatibility; it creates a
+separate virtual environment and installs the dependencies listed in
+`tools-py/qwen3_asr_models_converter/requirements.txt`.
+
+For the Python converter, Q8_0 is the default output type. Select `f16`, `f32`,
+`q8_0`, or `q4_1` with `--outtype`, or pass `--outtype all` to generate all
+supported types. Tensors
+that cannot be quantized in Q8_0 fall back to F16; one-dimensional tensors are
+stored as F32. The 1.7B checkpoint is sharded; the converter processes its
+Safetensors shards sequentially. Generating every type requires substantially
+more time and disk space. Existing checkpoints are reused, and existing GGUF
+files are protected unless `--overwrite` is specified. The official source
+repositories identify their model weights as Apache-2.0; check available disk
+space before downloading and converting.
+
+### Native C++ converter
+
+The library API and `qwen3_asr_convert` executable convert Safetensors
+directories, including indexed shards, without invoking Python. Supported
+outputs are `f32`, `f16`, `q8_0`, and `q4_1`. Synthetic converter tests cover
+tensor mapping, tensor shapes/types, output protection, and GGUF file creation.
+The native converter accepts Safetensors only; it does not deserialize
+PyTorch `.bin`, `.pt`, or `.pth` files.
+Real Q8_0 conversions of Qwen3-ASR 0.6B, the indexed 1.7B checkpoint, and
+ForcedAligner 0.6B have been smoke-tested. For ForcedAligner, the source
+`thinker.lm_head.weight` is the runtime's classifier and is mapped to
+`output.weight`; a separate `classify_head` tensor is optional. Runtime
+inference was validated on an official LibriSpeech dummy clip using the
+installed CUDA package on an RTX 3060. Qwen3-ASR 0.6B and 1.7B both produced
+the expected transcript with WER 1/17 (5.9%) using Q8_0 and Q4_1. The
+Q8_0 ForcedAligner returned 17 ordered, in-range word spans for both models.
+This is a focused smoke test, not a broad multilingual or quantization-quality
+benchmark; F16/F32 inference and other audio conditions still need coverage.
+
+```powershell
+.\\.builds\release\Release\qwen3_asr_convert.exe `
+  --input .models\py\Qwen3-ASR-0.6B `
+  --output .models\gguf\qwen3-asr-0.6b-f16.gguf `
+  --type f16
+```
+
+Native conversion defaults to F16 and protects existing output files; pass
+`--overwrite` to replace one explicitly.
+
+The reusable API is declared in `<qwen3_asr/converter.h>`:
+
+```cpp
+qwen3_asr::ConverterOptions options;
+options.output_type = qwen3_asr::ConverterOutputType::Q8_0;
+const auto result = qwen3_asr::convert_safetensors_to_gguf(
+    ".models/py/Qwen3-ASR-0.6B",
+    ".models/gguf/qwen3-asr-0.6b-q8_0.gguf",
+    options);
+```
+
+## C++ API
+
+Link the `qwen3::asr` target when using this project with `add_subdirectory`.
+For an installed build, use `find_package(qwen3_asr CONFIG REQUIRED)` and link
+the same target:
+
+```cmake
+find_package(qwen3_asr CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE qwen3::asr)
+```
+
+```cpp
+#include <qwen3_asr/qwen3_asr.h>
+
+qwen3_asr::Recognizer recognizer(
+    ".models/gguf/qwen3-asr-0.6b-q8_0.gguf");
+const auto transcript = recognizer.transcribe(audio_16khz_mono, "English");
+
+qwen3_asr::ForcedAligner aligner(
+    ".models/gguf/qwen3-forced-aligner-0.6b-q8_0.gguf");
+const auto words = aligner.align(audio_16khz_mono, transcript.text, "English");
+```
+
+The input span must contain finite, normalized mono samples at 16 kHz. The
+runtime always includes CPU support and uses device 0. A compiled GPU backend
+is automatically preferred by GGML; the public API does not currently provide
+explicit GPU selection. It does not accept WAV bytes, resample, or downmix.
+Calls on one recognizer or aligner instance are serialized; separate instances
+may be used independently. Errors are reported as exceptions with runtime
+details.
+
+## Licensing
+
+Original project-specific contributions are licensed under the
+[PolyForm Noncommercial License 1.0.0](LICENSE). Third-party dependencies and
+model weights retain their own licenses; see
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Commercial use of the
+original project-specific contributions requires separate written permission.
+To discuss permission, contact the project owner through
+[GitHub](https://github.com/Strg-Alt-Entf-0x00); terms are handled individually
+rather than published as a price list. Model weights are not included; follow
+the upstream model terms when downloading or redistributing them.

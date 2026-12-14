@@ -1,0 +1,28 @@
+name: Windows CPU CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and run C++ tests
+        shell: pwsh
+        run: .\build.ps1 -Configuration Release -Package
+      - name: Install model utility dependency
+        shell: pwsh
+        run: python -m pip install -r tools-py/qwen3_asr_models_downloader/requirements.txt
+      - name: Smoke-test model utility CLIs
+        shell: pwsh
+        run: |
+          python tools-py/qwen3_asr_models_downloader/qwen3_asr_download_models.py --list
+          python tools-py/qwen3_asr_models_converter/qwen3_asr_convert_models.py --list

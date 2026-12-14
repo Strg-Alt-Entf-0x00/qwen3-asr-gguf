@@ -1,0 +1,6 @@
+@PACKAGE_INIT@
+
+set_and_check(qwen3_asr_RUNTIME_LIBRARY_DIR
+    "${PACKAGE_PREFIX_DIR}/@QWEN3_ASR_RUNTIME_INSTALL_DIR@")
+include("${CMAKE_CURRENT_LIST_DIR}/qwen3_asr_targets.cmake")
+check_required_components(qwen3_asr)
