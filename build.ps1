@@ -104,6 +104,36 @@ function Write-BuildLog {
     [Console]::Out.WriteLine($Message)
 }
 
+function Repair-StaleCMakeCache {
+    param([string[]]$Arguments, [string]$Stage)
+
+    $buildPath = $null
+    $sourcePath = $PSScriptRoot
+    for ($index = 0; $index -lt ($Arguments.Count - 1); $index++) {
+        if ($Arguments[$index] -ieq '-B') { $buildPath = $Arguments[$index + 1] }
+        elseif ($Arguments[$index] -ieq '-S') { $sourcePath = $Arguments[$index + 1] }
+    }
+    if (-not $buildPath) { return }
+    $buildPath = [System.IO.Path]::GetFullPath($buildPath).TrimEnd([char[]]@('\', '/'))
+    $sourcePath = [System.IO.Path]::GetFullPath($sourcePath).TrimEnd([char[]]@('\', '/'))
+    $projectPath = [System.IO.Path]::GetFullPath($PSScriptRoot).TrimEnd([char[]]@('\', '/'))
+    if (-not $buildPath.StartsWith($projectPath + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to repair CMake cache outside the project: $buildPath"
+    }
+    $cachePath = Join-Path $buildPath 'CMakeCache.txt'
+    if (-not (Test-Path -LiteralPath $cachePath -PathType Leaf)) { return }
+    $cache = Get-Content -LiteralPath $cachePath -ErrorAction Stop
+    $sourceEntry = $cache | Where-Object { $_ -match '^CMAKE_HOME_DIRECTORY:INTERNAL=' } | Select-Object -First 1
+    $buildEntry = $cache | Where-Object { $_ -match '^CMAKE_CACHEFILE_DIR:INTERNAL=' } | Select-Object -First 1
+    $cachedSource = if ($sourceEntry) { $sourceEntry -replace '^CMAKE_HOME_DIRECTORY:INTERNAL=', '' } else { '' }
+    $cachedBuild = if ($buildEntry) { $buildEntry -replace '^CMAKE_CACHEFILE_DIR:INTERNAL=', '' } else { '' }
+    if (($cachedSource -and [System.IO.Path]::GetFullPath($cachedSource).TrimEnd([char[]]@('\', '/')) -ne $sourcePath) -or
+        ($cachedBuild -and [System.IO.Path]::GetFullPath($cachedBuild).TrimEnd([char[]]@('\', '/')) -ne $buildPath)) {
+        Write-BuildLog -Message "Stale CMake cache detected; recreating generated build directory '$buildPath'." -Level "WARN " -Stage $Stage
+        Remove-Item -LiteralPath $buildPath -Recurse -Force -ErrorAction Stop
+    }
+}
+
 Write-BuildLog -Message "Qwen3 ASR build started; configuration=$Configuration; backend=$Backend; package=$Package; log=$masterLog" -Level "START" -Stage "build"
 trap {
     Write-BuildLog -Message $_.Exception.Message -Level "ERROR" -Stage $script:BuildStage
@@ -126,6 +156,7 @@ if (-not [string]::IsNullOrWhiteSpace($CudaArchitectures)) {
 
 Write-Output "Configuring $Configuration $Backend build..."
 $script:BuildStage = "cmake"
+Repair-StaleCMakeCache -Arguments $configureArguments -Stage "cmake"
 Write-BuildLog -Message "Running CMake configure; detailed output: $configureLog" -Stage "cmake"
 & cmake @configureArguments *> $configureLog
 if ($LASTEXITCODE -ne 0) {
@@ -219,6 +250,7 @@ if ($Package) {
 
     Write-Output "Configuring installed-package consumer..."
     $script:BuildStage = "package-configure"
+    Repair-StaleCMakeCache -Arguments $consumerConfigureArguments -Stage "package-configure"
     Write-BuildLog -Message "Configuring installed-package consumer; detailed output: $consumerConfigureLog" -Stage "package-configure"
     & cmake @consumerConfigureArguments *> $consumerConfigureLog
     if ($LASTEXITCODE -ne 0) {
