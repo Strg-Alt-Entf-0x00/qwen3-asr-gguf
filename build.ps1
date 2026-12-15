@@ -46,7 +46,7 @@ if (-not [string]::IsNullOrWhiteSpace($CudaArchitectures) -and $Backend -ne "CUD
 }
 
 $projectRoot = $PSScriptRoot
-$configurationName = $Configuration.ToLowerInvariant()
+$configurationName = $Configuration
 $backendName = $Backend.ToLowerInvariant()
 $profileName = $backendName
 if (-not [string]::IsNullOrWhiteSpace($CudaArchitectures)) {
