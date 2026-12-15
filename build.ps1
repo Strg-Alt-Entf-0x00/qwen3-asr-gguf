@@ -53,15 +53,20 @@ if (-not [string]::IsNullOrWhiteSpace($CudaArchitectures)) {
     $architectureLabel = $CudaArchitectures -replace '[^a-zA-Z0-9]+', '-'
     $profileName = "$backendName-sm$architectureLabel"
 }
-$buildName = if ($Backend -eq "CPU") { $configurationName } else { "$profileName-$configurationName" }
-$buildDirectory = Join-Path $projectRoot ".builds\$buildName"
+$buildName = if ([string]::IsNullOrWhiteSpace($CudaArchitectures)) {
+    $Backend
+}
+else {
+    "$Backend-sm$architectureLabel"
+}
+$buildDirectory = Join-Path (Join-Path $projectRoot '.builds') (Join-Path $buildName $configurationName)
 $logsDirectory = Join-Path $projectRoot ".logs"
 $installPrefix = $null
 $archivePath = $null
 if ($Package) {
-    $installPrefix = Join-Path $projectRoot ".dist\install-$profileName-$configurationName"
+    $installPrefix = Join-Path (Join-Path $projectRoot '.dist') (Join-Path $buildName $configurationName)
     if (Test-Path -LiteralPath $installPrefix) {
-        throw "Package install prefix already exists; refusing to overwrite: $installPrefix"
+        Remove-Item -LiteralPath $installPrefix -Recurse -Force
     }
     $projectVersionLine = Select-String -Path (Join-Path $projectRoot "CMakeLists.txt") `
         -Pattern '^project\(qwen3-asr-gguf VERSION ([0-9.]+)'
@@ -71,13 +76,18 @@ if ($Package) {
     $projectVersion = $projectVersionLine.Matches[0].Groups[1].Value
     $archiveConfigurationSuffix = if ($Configuration -eq "Debug") { "-debug" } else { "" }
     $archiveName = "qwen3-asr-gguf-$projectVersion-$profileName$archiveConfigurationSuffix.zip"
-    $archivePath = Join-Path $projectRoot ".dist\$archiveName"
+    $archivePath = Join-Path (Join-Path (Join-Path $projectRoot '.dist') 'packages') $archiveName
     if (Test-Path -LiteralPath $archivePath) {
-        throw "Release archive already exists; refusing to overwrite: $archivePath"
+        Remove-Item -LiteralPath $archivePath -Force
     }
 }
 $buildType = $Backend.ToUpperInvariant()
 New-Item -ItemType Directory -Force $buildDirectory, $logsDirectory | Out-Null
+if ($Package) {
+    New-Item -ItemType Directory -Force (
+        Join-Path (Join-Path $projectRoot '.dist') 'packages'
+    ) | Out-Null
+}
 
 $timestamp = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
 $masterLog = Join-Path $logsDirectory "${timestamp}_build.log"
@@ -128,7 +138,7 @@ function Repair-StaleCMakeCache {
     $cachedSource = if ($sourceEntry) { $sourceEntry -replace '^CMAKE_HOME_DIRECTORY:INTERNAL=', '' } else { '' }
     $cachedBuild = if ($buildEntry) { $buildEntry -replace '^CMAKE_CACHEFILE_DIR:INTERNAL=', '' } else { '' }
     if (($cachedSource -and [System.IO.Path]::GetFullPath($cachedSource).TrimEnd([char[]]@('\', '/')) -ne $sourcePath) -or
-        ($cachedBuild -and [System.IO.Path]::GetFullPath($cachedBuild).TrimEnd([char[]]@('\', '/')) -ne $buildPath)) {
+        ($cachedBuild -and [System.IO.Path]::GetFullPath($cachedBuild).TrimEnd([char[]]@('\', '/')) -cne $buildPath)) {
         Write-BuildLog -Message "Stale CMake cache detected; recreating generated build directory '$buildPath'." -Level "WARN " -Stage $Stage
         Remove-Item -LiteralPath $buildPath -Recurse -Force -ErrorAction Stop
     }
@@ -136,9 +146,11 @@ function Repair-StaleCMakeCache {
 
 Write-BuildLog -Message "Qwen3 ASR build started; configuration=$Configuration; backend=$Backend; package=$Package; log=$masterLog" -Level "START" -Stage "build"
 trap {
-    Write-BuildLog -Message $_.Exception.Message -Level "ERROR" -Stage $script:BuildStage
-    Write-BuildLog -Message "Build finished with failure [exit=1]" -Level "FAILED" -Stage "build"
-    $script:LogWriter.Dispose()
+    Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+    if ($script:LogWriter) {
+        $script:LogWriter.WriteLine("[ERROR] $($_.Exception.Message)")
+        $script:LogWriter.Dispose()
+    }
     exit 1
 }
 
@@ -193,7 +205,7 @@ if (-not $Target) {
 
 if ($Install -or $Package) {
     if (-not $Package) {
-        $installPrefix = Join-Path $projectRoot ".builds\install-$backendName-$configurationName"
+        $installPrefix = Join-Path (Join-Path $projectRoot '.dist') (Join-Path $buildName $configurationName)
     }
     $installLog = Join-Path $logsDirectory "${timestamp}_install_$buildType.log"
     Write-Output "Installing qwen3_asr component..."
@@ -208,7 +220,9 @@ if ($Install -or $Package) {
 }
 
 if ($Package) {
-    $consumerBuildDirectory = Join-Path $projectRoot ".builds\package-consumer-$profileName-$configurationName"
+    $consumerBuildDirectory = Join-Path (
+        Join-Path (Join-Path $projectRoot '.builds') 'package-consumer'
+    ) (Join-Path $buildName $configurationName)
     $consumerConfigureLog = Join-Path $logsDirectory "${timestamp}_package-configure_$buildType.log"
     $consumerBuildLog = Join-Path $logsDirectory "${timestamp}_package-build_$buildType.log"
     $consumerTestLog = Join-Path $logsDirectory "${timestamp}_package-ctest_$buildType.log"
@@ -279,7 +293,9 @@ if ($Package) {
     }
     Write-BuildLog -Message "Package consumer tests completed successfully [exit=0]" -Level "SUCCESS" -Stage "package-test"
 
-    $temporaryArchivePath = Join-Path $projectRoot ".dist\.$archiveName.$timestamp.tmp.zip"
+    $temporaryArchivePath = Join-Path (
+        Join-Path (Join-Path $projectRoot '.dist') 'packages'
+    ) ".$archiveName.$timestamp.tmp.zip"
     try {
         Compress-Archive -Path (Join-Path $installPrefix "*") `
             -DestinationPath $temporaryArchivePath -ErrorAction Stop
