@@ -151,7 +151,7 @@ This is a focused smoke test, not a broad multilingual or quantization-quality
 benchmark; F16/F32 inference and other audio conditions still need coverage.
 
 ```powershell
-.\\.builds\release\Release\qwen3_asr_convert.exe `
+.\\.builds\Release\Release\qwen3_asr_convert.exe `
   --input .models\py\Qwen3-ASR-0.6B `
   --output .models\gguf\qwen3-asr-0.6b-f16.gguf `
   --type f16
