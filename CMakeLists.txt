@@ -25,6 +25,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(QWEN3_ASR_BUILD_TESTS "Build the offline API test" ON)
 option(QWEN3_ASR_BUILD_BENCHMARK_TOOLS "Build private benchmark tools" OFF)
+option(QWEN3_ASR_NATIVE_CPU "Optimize CPU kernels for the build host; resulting binaries may not be portable" OFF)
 set(QWEN3_ASR_BACKEND "CPU" CACHE STRING "GGML backend to build (CPU, CUDA, or VULKAN)")
 set_property(CACHE QWEN3_ASR_BACKEND PROPERTY STRINGS CPU CUDA VULKAN)
 string(TOUPPER "${QWEN3_ASR_BACKEND}" QWEN3_ASR_BACKEND)
@@ -32,13 +33,20 @@ if(NOT QWEN3_ASR_BACKEND MATCHES "^(CPU|CUDA|VULKAN)$")
     message(FATAL_ERROR
         "QWEN3_ASR_BACKEND must be CPU, CUDA, or VULKAN; got '${QWEN3_ASR_BACKEND}'")
 endif()
+if(QWEN3_ASR_NATIVE_CPU AND NOT QWEN3_ASR_BACKEND STREQUAL "CPU")
+    message(FATAL_ERROR "QWEN3_ASR_NATIVE_CPU can only be used with the CPU backend")
+endif()
 
 set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GGML_BUILD_SERVER OFF CACHE BOOL "" FORCE)
-set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
-set(GGML_AVX2 ON CACHE BOOL "" FORCE)
-set(GGML_AVX512 OFF CACHE BOOL "" FORCE)
+if(QWEN3_ASR_NATIVE_CPU)
+    set(GGML_NATIVE ON CACHE BOOL "" FORCE)
+else()
+    set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+    set(GGML_AVX2 ON CACHE BOOL "" FORCE)
+    set(GGML_AVX512 OFF CACHE BOOL "" FORCE)
+endif()
 set(GGML_CUDA OFF CACHE BOOL "" FORCE)
 set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
 set(GGML_METAL OFF CACHE BOOL "" FORCE)
@@ -49,21 +57,15 @@ elseif(QWEN3_ASR_BACKEND STREQUAL "VULKAN")
 endif()
 
 FetchContent_Declare(
-    ggml_v1_2_0
+    ggml_v1_3_0
     GIT_REPOSITORY https://github.com/ggml-org/ggml.git
-    GIT_TAG 4b326040f9303c302abf1ab9703261be2286b167
+    GIT_TAG 1b7fc2e968acd728a254926a97e673ce375e0942
     GIT_SHALLOW FALSE
 )
-FetchContent_GetProperties(ggml_v1_2_0)
-if(NOT ggml_v1_2_0_POPULATED)
-    FetchContent_Populate(ggml_v1_2_0)
-endif()
-add_subdirectory(
-    "${ggml_v1_2_0_SOURCE_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/ggml")
+FetchContent_MakeAvailable(ggml_v1_3_0)
 get_target_property(_qwen3_asr_ggml_public_headers ggml PUBLIC_HEADER)
 list(TRANSFORM _qwen3_asr_ggml_public_headers
-    PREPEND "${ggml_v1_2_0_SOURCE_DIR}/")
+    PREPEND "${ggml_v1_3_0_SOURCE_DIR}/")
 set_target_properties(ggml PROPERTIES
     PUBLIC_HEADER "${_qwen3_asr_ggml_public_headers}")
 
@@ -87,9 +89,9 @@ add_library(qwen3_asr_core STATIC
 target_include_directories(qwen3_asr_core
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
-        "${ggml_v1_2_0_SOURCE_DIR}/include"
+        "${ggml_v1_3_0_SOURCE_DIR}/include"
     PRIVATE
-        "${ggml_v1_2_0_SOURCE_DIR}/src"
+        "${ggml_v1_3_0_SOURCE_DIR}/src"
 )
 target_compile_definitions(qwen3_asr_core PRIVATE
     qwen3_asr=qwen3_asr_core

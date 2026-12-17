@@ -2,7 +2,7 @@
 
 Standalone C++20 component for offline Qwen3-ASR transcription and Qwen3
 ForcedAligner word timestamps. The native runtime builds against GGML commit
-`4b326040f9303c302abf1ab9703261be2286b167` (v1.2.0).
+`1b7fc2e968acd728a254926a97e673ce375e0942` (v1.3.0).
 
 ## Supported models
 
@@ -28,14 +28,23 @@ Requirements: CMake 3.21 or newer and Visual Studio C++ tools on Windows.
 .\build.ps1 -Configuration Release
 ```
 
-The default is a portable CPU build. Build profiles are explicit and isolated:
+The default is a portable CPU build with AVX2 enabled. Build profiles are
+explicit and isolated:
 
 ```powershell
 .\build.ps1 -Backend CPU
+.\build.ps1 -Backend CPU -NativeCpu
 .\build.ps1 -Backend CUDA -CudaArchitectures 86
 .\build.ps1 -Backend VULKAN
 .\build.ps1 -Configuration Debug -Backend CPU
 ```
+
+`-NativeCpu` asks GGML to optimize for the build host's CPU. It can improve
+inference speed on supported machines, but the resulting build may not run on
+other processors and must not be used for a portable release. Its artifacts
+use a separate `CPU-native` build/package profile. Compare it with the default
+AVX2 profile on the intended machine before choosing it; no cross-machine
+performance claim is implied.
 
 CUDA requires a compatible CUDA Toolkit/compiler; Vulkan requires the Vulkan
 SDK at build time. These profiles build one selected backend, not every backend
@@ -100,7 +109,12 @@ default Vulkan device was used for inference. Other drivers, architectures,
 and systems are not certified by that local test; the hosted CI currently runs
 the CPU profile.
 
-CMake fetches the pinned GGML dependency used by the inference runtime.
+CMake fetches pinned GGML v1.3.0. Its newer scheduler, CPU-kernel, and GPU
+backend improvements are used through the existing GGML graph and backend
+APIs. Features unrelated to this model's current operations (for example
+PTQ1_0 ternary quantization and BF16 compute outputs) are not enabled
+speculatively; the converter and runtime currently support their documented
+tensor types only.
 Python is not required to build or use the native component; the optional
 model download helper uses Python, while native GGUF conversion requires no
 Python interpreter.

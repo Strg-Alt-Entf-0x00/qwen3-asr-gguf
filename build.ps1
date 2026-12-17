@@ -3,6 +3,7 @@ param(
     [string]$Configuration = "Release",
     [ValidateSet("CPU", "CUDA", "VULKAN")]
     [string]$Backend = "CPU",
+    [switch]$NativeCpu,
     [string]$CudaArchitectures,
     [string]$ModelPath,
     [string]$AlignerModelPath,
@@ -44,20 +45,23 @@ if ($hasModelTestAudio -and (-not $Package -or [string]::IsNullOrWhiteSpace($Mod
 if (-not [string]::IsNullOrWhiteSpace($CudaArchitectures) -and $Backend -ne "CUDA") {
     throw "-CudaArchitectures can only be used with -Backend CUDA."
 }
+if ($NativeCpu -and $Backend -ne "CPU") {
+    throw "-NativeCpu can only be used with -Backend CPU."
+}
 
 $projectRoot = $PSScriptRoot
 $configurationName = $Configuration
 $backendName = $Backend.ToLowerInvariant()
 $profileName = $backendName
+$buildName = $Backend
+if ($NativeCpu) {
+    $profileName = "$backendName-native"
+    $buildName = "$Backend-native"
+}
 if (-not [string]::IsNullOrWhiteSpace($CudaArchitectures)) {
     $architectureLabel = $CudaArchitectures -replace '[^a-zA-Z0-9]+', '-'
     $profileName = "$backendName-sm$architectureLabel"
-}
-$buildName = if ([string]::IsNullOrWhiteSpace($CudaArchitectures)) {
-    $Backend
-}
-else {
-    "$Backend-sm$architectureLabel"
+    $buildName = "$Backend-sm$architectureLabel"
 }
 $buildDirectory = Join-Path (Join-Path $projectRoot '.builds') (Join-Path $buildName $configurationName)
 $logsDirectory = Join-Path $projectRoot ".logs"
@@ -66,7 +70,7 @@ $archivePath = $null
 if ($Package) {
     $installPrefix = Join-Path (Join-Path $projectRoot '.dist') (Join-Path $buildName $configurationName)
     if (Test-Path -LiteralPath $installPrefix) {
-        Remove-Item -LiteralPath $installPrefix -Recurse -Force
+        throw "Package install prefix already exists; refusing to overwrite it: $installPrefix"
     }
     $projectVersionLine = Select-String -Path (Join-Path $projectRoot "CMakeLists.txt") `
         -Pattern '^project\(qwen3-asr-gguf VERSION ([0-9.]+)'
@@ -78,7 +82,7 @@ if ($Package) {
     $archiveName = "qwen3-asr-gguf-$projectVersion-$profileName$archiveConfigurationSuffix.zip"
     $archivePath = Join-Path (Join-Path (Join-Path $projectRoot '.dist') 'packages') $archiveName
     if (Test-Path -LiteralPath $archivePath) {
-        Remove-Item -LiteralPath $archivePath -Force
+        throw "Release package already exists; refusing to overwrite it: $archivePath"
     }
 }
 $buildType = $Backend.ToUpperInvariant()
@@ -159,6 +163,7 @@ $configureArguments = @(
     "-B", $buildDirectory,
     "-DCMAKE_BUILD_TYPE=$Configuration",
     "-DQWEN3_ASR_BACKEND=$Backend",
+    "-DQWEN3_ASR_NATIVE_CPU=$($NativeCpu.IsPresent)",
     "-DBUILD_TESTING=ON",
     "-DQWEN3_ASR_BUILD_TESTS=ON"
 )

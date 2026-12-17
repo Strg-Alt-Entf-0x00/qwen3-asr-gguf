@@ -7,8 +7,8 @@ below.
 
 ## Runtime and build dependencies
 
-- GGML is pinned to commit `4b326040f9303c302abf1ab9703261be2286b167`
-  (v1.2.0) and is licensed under MIT; its complete license text is included
+- GGML is pinned to commit `1b7fc2e968acd728a254926a97e673ce375e0942`
+  (v1.3.0) and is licensed under MIT; its complete license text is included
   below.
 - The Python model downloader uses `huggingface_hub` to retrieve official
   source checkpoints; its dependency constraints are in

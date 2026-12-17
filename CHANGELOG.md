@@ -3,7 +3,12 @@
 ## 0.1.0 - Unreleased
 
 - Added the native Qwen3-ASR and ForcedAligner GGUF runtime on pinned GGML
-  v1.2.0.
+  v1.3.0 (`1b7fc2e968acd728a254926a97e673ce375e0942`), including its upstream
+  CPU, scheduler, and backend improvements.
+- Added an opt-in, separately isolated native CPU build for host-specific
+  performance testing; the portable AVX2 build remains the default.
+- Prevented package builds from deleting existing install prefixes or release
+  archives; existing artifacts now cause an explicit error.
 - Added an installable C++20 API for offline transcription and word-level
   forced alignment over mono 16 kHz float PCM.
 - Added Python utilities to download source checkpoints and convert them to
