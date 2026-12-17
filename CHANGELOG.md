@@ -19,11 +19,10 @@
   dependencies.
 - Per-word confidence is explicitly unavailable with the selected reference
   runtime and is represented as an empty optional / JSON `null`.
-- Smoke-tested locally on Windows/MSVC with GGML v1.2.0 for CPU, CUDA
-  (RTX 3060, sm_86), and Vulkan (inference on the default device; NVIDIA and
-  AMD adapters enumerated). Other GPU architectures, platforms, multilingual
-  parity, and long-form quality remain unqualified; hosted CI currently
-  validates CPU only.
+- Validated Windows/MSVC CPU, CUDA (RTX 3060, sm_86), and Vulkan builds and
+  tests against GGML v1.3.0. GPU model smoke tests exercised CUDA and Vulkan
+  inference; hosted CI currently validates CPU only. Other GPU architectures,
+  platforms, multilingual parity, and long-form quality remain unqualified.
 - Added a timestamped Windows build, test, and install runner with local logs.
 - Added isolated CPU, CUDA, and Vulkan build profiles, with CPU remaining the
   default backend.

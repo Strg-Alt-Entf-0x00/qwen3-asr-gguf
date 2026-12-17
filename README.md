@@ -39,12 +39,12 @@ explicit and isolated:
 .\build.ps1 -Configuration Debug -Backend CPU
 ```
 
-`-NativeCpu` asks GGML to optimize for the build host's CPU. It can improve
-inference speed on supported machines, but the resulting build may not run on
-other processors and must not be used for a portable release. Its artifacts
-use a separate `CPU-native` build/package profile. Compare it with the default
-AVX2 profile on the intended machine before choosing it; no cross-machine
-performance claim is implied.
+`-NativeCpu` asks GGML to optimize for the build host's CPU. It may or may not
+improve inference speed for a given workload, and the resulting build may not
+run on other processors; do not use it for portable releases. Its artifacts
+use a separate `CPU-native` build/package profile. Benchmark it against the
+default AVX2 profile on the intended machine before choosing it; no general
+performance gain is claimed.
 
 CUDA requires a compatible CUDA Toolkit/compiler; Vulkan requires the Vulkan
 SDK at build time. These profiles build one selected backend, not every backend
@@ -59,9 +59,11 @@ API yet.
 
 Use `-Install` for a local development install or `-Package` to install the
 component, build and run an external CMake consumer smoke test, and create a
-zip in `.dist`. The package includes the GGML runtime libraries needed by the
-selected build. Build and test logs are recorded under `.logs`.
-Package builds refuse to overwrite an existing install prefix or release zip.
+zip in `.dist`. Package names include the GGML version, and install prefixes
+are isolated per backend and version. The package includes the GGML runtime
+libraries needed by the selected build. Build and test logs are recorded under
+`.logs`. Package builds refuse to overwrite an existing install prefix or
+release zip.
 
 ```powershell
 .\build.ps1 -Package

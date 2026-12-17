@@ -18,7 +18,6 @@ if errorlevel 1 (
 )
 
 set "DOWNLOADER_DIR=%PROJECT_ROOT%\tools-py\qwen3_asr_models_downloader"
-set "PYTHONPYCACHEPREFIX=%DOWNLOADER_DIR%\.pycache"
 set "VENV_DIR=%DOWNLOADER_DIR%\.venv"
 set "PYTHON=%VENV_DIR%\Scripts\python.exe"
 

@@ -68,7 +68,15 @@ $logsDirectory = Join-Path $projectRoot ".logs"
 $installPrefix = $null
 $archivePath = $null
 if ($Package) {
-    $installPrefix = Join-Path (Join-Path $projectRoot '.dist') (Join-Path $buildName $configurationName)
+    $ggmlVersionLine = Select-String -Path (Join-Path $projectRoot "CMakeLists.txt") `
+        -Pattern '^set\(QWEN3_ASR_GGML_VERSION "([0-9.]+)"\)'
+    if (-not $ggmlVersionLine) {
+        throw "Could not determine the GGML version for the release package."
+    }
+    $ggmlVersion = $ggmlVersionLine.Matches[0].Groups[1].Value
+    $installProfileName = "$buildName-ggml-v$ggmlVersion"
+    $packageProfileName = "$profileName-ggml-v$ggmlVersion"
+    $installPrefix = Join-Path (Join-Path $projectRoot '.dist') (Join-Path $installProfileName $configurationName)
     if (Test-Path -LiteralPath $installPrefix) {
         throw "Package install prefix already exists; refusing to overwrite it: $installPrefix"
     }
@@ -79,7 +87,7 @@ if ($Package) {
     }
     $projectVersion = $projectVersionLine.Matches[0].Groups[1].Value
     $archiveConfigurationSuffix = if ($Configuration -eq "Debug") { "-debug" } else { "" }
-    $archiveName = "qwen3-asr-gguf-$projectVersion-$profileName$archiveConfigurationSuffix.zip"
+    $archiveName = "qwen3-asr-gguf-$projectVersion-$packageProfileName$archiveConfigurationSuffix.zip"
     $archivePath = Join-Path (Join-Path (Join-Path $projectRoot '.dist') 'packages') $archiveName
     if (Test-Path -LiteralPath $archivePath) {
         throw "Release package already exists; refusing to overwrite it: $archivePath"

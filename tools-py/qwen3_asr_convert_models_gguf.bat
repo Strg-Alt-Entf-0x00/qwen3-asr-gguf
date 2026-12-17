@@ -17,7 +17,6 @@ if errorlevel 1 (
 )
 
 set "CONVERTER_DIR=%PROJECT_ROOT%\tools-py\qwen3_asr_models_converter"
-set "PYTHONPYCACHEPREFIX=%CONVERTER_DIR%\.pycache"
 set "VENV_DIR=%CONVERTER_DIR%\.venv"
 set "PYTHON=%VENV_DIR%\Scripts\python.exe"
 
