@@ -356,6 +356,27 @@ For an initial check, use a fresh output filename and add `-Limit 20` to the
 runner command. The source checkout is verified against the pinned commit and
 must remain clean; fetch it with `fetch_reference_sources.ps1` if needed.
 
+### Local benchmark snapshot
+
+One full-corpus run on an NVIDIA GeForce RTX 3060, using the same 0.6B F16
+GGUF model, 2,620 LibriSpeech test-clean samples, 4 threads, and 2 warmups,
+produced the following results. Per-sample latency includes WAV loading and
+inference; model loading is excluded.
+
+| Implementation | WER | Mean latency | p95 latency | Aggregate RTF | Failures |
+|---|---:|---:|---:|---:|---:|
+| This native runtime (CUDA) | 2.79% | 271 ms | 587 ms | 0.0365 | 0 |
+| Official Qwen Python (CUDA) | 2.82% | 825 ms | 1,893 ms | 0.1111 | 0 |
+| Third-party C++ upstream (CUDA) | 3.03% | 236 ms | 506 ms | 0.0318 | 0 |
+
+This is a single local run, not a general performance claim or a repeated-run
+statistical comparison. The native runtime uses GGML v1.3.0
+(`1b7fc2e968acd728a254926a97e673ce375e0942`); the upstream C++ checkout uses
+GGML v0.17.0 (`9be313313c8ecb9488911bd64550190e3ed80f38`). The Python reference
+uses PyTorch 2.11.0+cu128, while both C++ CUDA builds use CUDA Toolkit 13.3.
+These differences mean the results compare complete configured stacks rather
+than isolating only the ASR implementation. The full machine-readable results
+are generated under ignored `.builds/benchmark-results/`.
 
 ## C++ API
 
