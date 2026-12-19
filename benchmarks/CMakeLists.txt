@@ -2,9 +2,13 @@ add_executable(benchmark_qwen3_asr
     benchmark_audio_wav.cpp
     benchmark_qwen3_asr.cpp
 )
-target_link_libraries(benchmark_qwen3_asr PRIVATE qwen3_asr)
+target_include_directories(benchmark_qwen3_asr PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core"
+)
+target_link_libraries(benchmark_qwen3_asr PRIVATE qwen3_asr_core)
 target_compile_features(benchmark_qwen3_asr PRIVATE cxx_std_20)
 target_compile_definitions(benchmark_qwen3_asr PRIVATE
+    qwen3_asr=qwen3_asr_core
     QWEN3_ASR_BENCHMARK_BACKEND="${QWEN3_ASR_BACKEND}"
     QWEN3_ASR_BENCHMARK_VERSION="${PROJECT_VERSION}"
 )

@@ -1,6 +1,7 @@
 #include "benchmark_audio_wav.h"
-#include "qwen3_asr/qwen3_asr.h"
+#include "qwen3_asr.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -278,17 +279,31 @@ int main(int argc, char** argv) {
             samples.resize(arguments.limit);
         }
         const auto model_load_start = std::chrono::steady_clock::now();
-        qwen3_asr::Recognizer recognizer(
-            arguments.model,
-            qwen3_asr::RuntimeConfig{"cpu", 0, arguments.threads});
+        qwen3_asr::Qwen3ASR recognizer;
+        if (!recognizer.load_model(path_to_utf8(arguments.model))) {
+            throw std::runtime_error("could not load ASR model: " + recognizer.get_error());
+        }
         const auto model_load_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - model_load_start).count();
+
+        qwen3_asr::transcribe_params parameters;
+        parameters.language = arguments.language;
+        parameters.n_threads = arguments.threads;
+        parameters.print_progress = false;
+        parameters.print_timing = false;
 
         double warmup_ms = 0.0;
         for (std::size_t index = 0; index < arguments.warmups; ++index) {
             const auto warmup_start = std::chrono::steady_clock::now();
             const auto audio = qwen3_asr::benchmark::read_mono_16khz_wav(samples.front().audio);
-            (void)recognizer.transcribe(audio, arguments.language);
+            if (audio.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                throw std::runtime_error("warm-up audio exceeds the runtime sample limit");
+            }
+            const auto result = recognizer.transcribe(
+                audio.data(), static_cast<int>(audio.size()), parameters);
+            if (!result.success) {
+                throw std::runtime_error("ASR warm-up failed: " + result.error_msg);
+            }
             warmup_ms += std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - warmup_start).count();
         }
@@ -303,12 +318,28 @@ int main(int argc, char** argv) {
         for (const auto& sample : samples) {
             const auto start = std::chrono::steady_clock::now();
             try {
+                const auto audio_load_start = std::chrono::steady_clock::now();
                 const auto audio = qwen3_asr::benchmark::read_mono_16khz_wav(sample.audio);
-                const auto transcription = recognizer.transcribe(audio, arguments.language);
+                const auto audio_load_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - audio_load_start).count();
+                if (audio.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                    throw std::runtime_error("audio exceeds the runtime sample limit");
+                }
+                const auto transcription = recognizer.transcribe(
+                    audio.data(), static_cast<int>(audio.size()), parameters);
                 const auto elapsed = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - start).count();
+                if (!transcription.success) {
+                    throw std::runtime_error(transcription.error_msg);
+                }
                 const double duration_seconds = static_cast<double>(audio.size()) / 16000.0;
-                output << "{\"status\":\"ok\",\"language_config\":\""
+                const auto stage_total_ms = transcription.t_mel_ms +
+                    transcription.t_encode_ms + transcription.t_decode_ms;
+                const auto other_inference_ms = std::max<std::int64_t>(
+                    0, transcription.t_total_ms - stage_total_ms);
+                output << "{\"status\":\"ok\",\"engine\":\"qwen3-asr-native\""
+                    << ",\"benchmark_version\":\"" << QWEN3_ASR_BENCHMARK_VERSION
+                    << "\",\"language_config\":\""
                     << json_escape(sample.language_config)
                     << "\",\"language\":\"" << json_escape(sample.language)
                     << "\",\"prompt_language\":\"" << json_escape(arguments.language)
@@ -319,10 +350,18 @@ int main(int argc, char** argv) {
                     << "\",\"elapsed_ms\":" << elapsed
                     << ",\"audio_seconds\":" << duration_seconds
                     << ",\"rtf\":" << elapsed / (duration_seconds * 1000.0)
+                    << ",\"audio_load_ms\":" << audio_load_ms
+                    << ",\"mel_ms\":" << transcription.t_mel_ms
+                    << ",\"audio_encode_ms\":" << transcription.t_encode_ms
+                    << ",\"text_decode_ms\":" << transcription.t_decode_ms
+                    << ",\"other_inference_ms\":" << other_inference_ms
+                    << ",\"inference_ms\":" << transcription.t_total_ms
+                    << ",\"tokens_generated\":" << transcription.tokens.size()
                     << ",\"model_load_ms\":" << model_load_ms
                     << ",\"warmup_ms\":" << warmup_ms
                     << ",\"warmups\":" << arguments.warmups
                     << ",\"threads\":" << arguments.threads
+                    << ",\"backend\":\"" << QWEN3_ASR_BENCHMARK_BACKEND << "\""
                     << "}\n";
                 if (!output) {
                     throw std::runtime_error("failed while writing benchmark output");
@@ -332,7 +371,9 @@ int main(int argc, char** argv) {
                 output << "{\"status\":\"error\",\"language_config\":\""
                     << json_escape(sample.language_config)
                     << "\",\"sentence_id\":\"" << json_escape(sample.sentence_id)
-                    << "\",\"error\":\"" << json_escape(error.what()) << "\"}\n";
+                    << "\",\"reference\":\"" << json_escape(sample.reference)
+                    << "\",\"hypothesis\":\"\""
+                    << ",\"error\":\"" << json_escape(error.what()) << "\"}\n";
                 std::cerr << sample.sentence_id << ": " << error.what() << '\n';
             }
         }

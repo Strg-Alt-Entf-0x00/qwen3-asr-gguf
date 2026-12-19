@@ -227,6 +227,9 @@ Qwen's official repository currently documents Python inference; the pinned
 [`qwen3-asr.cpp`](https://github.com/predict-woo/qwen3-asr.cpp) project is a
 third-party C++ implementation, not an official Qwen release.
 
+
+### Build and run the native benchmark
+
 Build the benchmark and run the offline tests:
 
 ```powershell
@@ -254,11 +257,12 @@ Run one language subset, choosing paths and thread count for your environment:
   )
 ```
 
-The JSONL output contains each reference, transcript, inference status,
-elapsed time, and real-time factor. Per-sample elapsed time includes WAV file
-loading and inference; model-load time and warm-up time are reported separately.
-Failed samples are recorded and cause a non-zero exit status. The benchmark
-target is not installed or included in release packages.
+The native JSONL output records each reference and transcript, status, elapsed
+time, audio-load time, and per-stage inference timings. Failed samples are
+recorded and cause a non-zero exit status. Model-load and warm-up times are
+reported separately. The benchmark target is not installed or included in
+release packages.
+
 
 ## C++ API
 
