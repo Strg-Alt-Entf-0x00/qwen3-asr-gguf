@@ -20,8 +20,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-option(QWEN3_ASR_BUILD_TESTS "Build the offline API test" ON)
-option(QWEN3_ASR_BUILD_BENCHMARK_TOOLS "Build private benchmark tools" OFF)
+option(QWEN3_ASR_BUILD_TESTS "Build offline C++ unit tests" ON)
+option(QWEN3_ASR_BUILD_REFERENCE_TESTS "Build the optional model-backed Japanese golden test" OFF)
+option(QWEN3_ASR_BUILD_BENCHMARKS "Build the optional Qwen3-ASR benchmark" OFF)
 option(QWEN3_ASR_NATIVE_CPU "Optimize CPU kernels for the build host; resulting binaries may not be portable" OFF)
 set(QWEN3_ASR_BACKEND "CPU" CACHE STRING "GGML backend to build (CPU, CUDA, or VULKAN)")
 set_property(CACHE QWEN3_ASR_BACKEND PROPERTY STRINGS CPU CUDA VULKAN)
@@ -129,25 +130,8 @@ set_target_properties(qwen3_asr PROPERTIES
     WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
 
-if(QWEN3_ASR_BUILD_BENCHMARK_TOOLS)
-    add_executable(qwen3_asr_benchmark_consumer
-        .tools-py/qwen3_asr_benchmark/native/benchmark_consumer.cpp
-        .tools-py/qwen3_asr_benchmark/native/audio_wav.cpp
-    )
-    target_include_directories(qwen3_asr_benchmark_consumer PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/.tools-py/qwen3_asr_benchmark/native"
-    )
-    target_link_libraries(qwen3_asr_benchmark_consumer PRIVATE qwen3_asr)
-    target_compile_features(qwen3_asr_benchmark_consumer PRIVATE cxx_std_20)
-    target_compile_definitions(qwen3_asr_benchmark_consumer PRIVATE
-        QWEN3_ASR_BENCHMARK_BACKEND=\"${QWEN3_ASR_BACKEND}\"
-        QWEN3_ASR_BENCHMARK_VERSION=\"${PROJECT_VERSION}\"
-    )
-    if(MSVC)
-        target_compile_options(qwen3_asr_benchmark_consumer PRIVATE /W4 /permissive- /utf-8)
-    else()
-        target_compile_options(qwen3_asr_benchmark_consumer PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
+if(QWEN3_ASR_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
 endif()
 if(MSVC)
     target_compile_options(qwen3_asr PRIVATE /W4 /permissive- /Zc:__cplusplus /utf-8)
@@ -170,92 +154,10 @@ install(TARGETS qwen3_asr_convert
     COMPONENT qwen3_asr)
 
 if(QWEN3_ASR_BUILD_TESTS AND BUILD_TESTING)
-    add_executable(qwen3_asr_api_test tests/api_test.cpp)
-    target_link_libraries(qwen3_asr_api_test PRIVATE qwen3::asr)
-    if(WIN32)
-        add_custom_command(TARGET qwen3_asr_api_test POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:ggml>"
-                "$<TARGET_FILE_DIR:qwen3_asr_api_test>"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:ggml-base>"
-                "$<TARGET_FILE_DIR:qwen3_asr_api_test>"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:ggml-cpu>"
-                "$<TARGET_FILE_DIR:qwen3_asr_api_test>"
-            VERBATIM)
-        if(TARGET ggml-cuda)
-            add_custom_command(TARGET qwen3_asr_api_test POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "$<TARGET_FILE:ggml-cuda>"
-                    "$<TARGET_FILE_DIR:qwen3_asr_api_test>"
-                VERBATIM)
-        endif()
-        if(TARGET ggml-vulkan)
-            add_custom_command(TARGET qwen3_asr_api_test POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "$<TARGET_FILE:ggml-vulkan>"
-                    "$<TARGET_FILE_DIR:qwen3_asr_api_test>"
-                VERBATIM)
-        endif()
-    endif()
-    add_test(NAME qwen3_asr_api_test COMMAND qwen3_asr_api_test)
-
-    add_executable(qwen3_asr_safetensors_test tests/safetensors_file_test.cpp
-        src/converter/safetensors_file.cpp
-        src/converter/safetensors_index.cpp)
-    target_include_directories(qwen3_asr_safetensors_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(qwen3_asr_safetensors_test PRIVATE nlohmann_json::nlohmann_json)
-    target_compile_features(qwen3_asr_safetensors_test PRIVATE cxx_std_20)
-    add_test(NAME qwen3_asr_safetensors_test COMMAND qwen3_asr_safetensors_test)
-
-    add_executable(qwen3_asr_converter_test tests/converter_test.cpp)
-    target_link_libraries(qwen3_asr_converter_test PRIVATE qwen3::asr ggml)
-    target_compile_features(qwen3_asr_converter_test PRIVATE cxx_std_20)
-    if(WIN32)
-        add_custom_command(TARGET qwen3_asr_converter_test POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:qwen3_asr>"
-                "$<TARGET_FILE_DIR:qwen3_asr_converter_test>"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:ggml>"
-                "$<TARGET_FILE_DIR:qwen3_asr_converter_test>"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:ggml-base>"
-                "$<TARGET_FILE_DIR:qwen3_asr_converter_test>"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:ggml-cpu>"
-                "$<TARGET_FILE_DIR:qwen3_asr_converter_test>"
-            VERBATIM)
-    endif()
-    add_test(NAME qwen3_asr_converter_test COMMAND qwen3_asr_converter_test)
-
-    add_executable(qwen3_asr_math_and_runtime_test tests/math_and_runtime_test.cpp)
-    target_link_libraries(qwen3_asr_math_and_runtime_test PRIVATE qwen3::asr qwen3_asr_core ggml)
-    target_compile_features(qwen3_asr_math_and_runtime_test PRIVATE cxx_std_20)
-    if(MSVC)
-        target_compile_options(qwen3_asr_math_and_runtime_test PRIVATE /W4 /permissive- /utf-8)
-    else()
-        target_compile_options(qwen3_asr_math_and_runtime_test PRIVATE -Wall -Wextra)
-    endif()
-    if(WIN32)
-        add_custom_command(TARGET qwen3_asr_math_and_runtime_test POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:qwen3_asr>"
-                "$<TARGET_FILE_DIR:qwen3_asr_math_and_runtime_test>"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:ggml>"
-                "$<TARGET_FILE_DIR:qwen3_asr_math_and_runtime_test>"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:ggml-base>"
-                "$<TARGET_FILE_DIR:qwen3_asr_math_and_runtime_test>"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:ggml-cpu>"
-                "$<TARGET_FILE_DIR:qwen3_asr_math_and_runtime_test>"
-            VERBATIM)
-    endif()
-    add_test(NAME qwen3_asr_math_and_runtime_test COMMAND qwen3_asr_math_and_runtime_test)
+    add_subdirectory(tests)
+elseif(QWEN3_ASR_BUILD_REFERENCE_TESTS)
+    message(FATAL_ERROR
+        "QWEN3_ASR_BUILD_REFERENCE_TESTS requires QWEN3_ASR_BUILD_TESTS and BUILD_TESTING")
 endif()
 
 set(QWEN3_ASR_RUNTIME_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}")
@@ -321,6 +223,22 @@ install(FILES README.md THIRD_PARTY_NOTICES.md LICENSE
     COMPONENT qwen3_asr)
 
 set(_qwen3_asr_runtime_dependency_directories)
+if(WIN32)
+    foreach(_runtime_target IN ITEMS
+        qwen3_asr
+        ggml
+        ggml-base
+        ggml-cpu
+        ggml-cuda
+        ggml-vulkan
+    )
+        if(TARGET "${_runtime_target}")
+            list(APPEND _qwen3_asr_runtime_dependency_directories
+                "$<TARGET_FILE_DIR:${_runtime_target}>")
+        endif()
+    endforeach()
+endif()
+
 if(QWEN3_ASR_BACKEND STREQUAL "CUDA" AND WIN32)
     list(APPEND _qwen3_asr_runtime_dependency_directories
         "${CUDAToolkit_BIN_DIR}/x64")
@@ -335,18 +253,10 @@ if(QWEN3_ASR_BACKEND STREQUAL "CUDA" AND WIN32)
 endif()
 
 if(WIN32)
-    if(_qwen3_asr_runtime_dependency_directories)
-        install(RUNTIME_DEPENDENCY_SET qwen3_asr_runtime_dependencies
-            PRE_EXCLUDE_REGEXES "api-ms-.*" "ext-ms-.*"
-            POST_EXCLUDE_REGEXES ".*[Ss]ystem32/.*\\.dll"
-            DIRECTORIES ${_qwen3_asr_runtime_dependency_directories}
-            DESTINATION "${QWEN3_ASR_RUNTIME_INSTALL_DIR}"
-            COMPONENT qwen3_asr)
-    else()
-        install(RUNTIME_DEPENDENCY_SET qwen3_asr_runtime_dependencies
-            PRE_EXCLUDE_REGEXES "api-ms-.*" "ext-ms-.*"
-            POST_EXCLUDE_REGEXES ".*[Ss]ystem32/.*\\.dll"
-            DESTINATION "${QWEN3_ASR_RUNTIME_INSTALL_DIR}"
-            COMPONENT qwen3_asr)
-    endif()
+    install(RUNTIME_DEPENDENCY_SET qwen3_asr_runtime_dependencies
+        PRE_EXCLUDE_REGEXES "api-ms-.*" "ext-ms-.*"
+        POST_EXCLUDE_REGEXES ".*[Ss]ystem32/.*\\.dll"
+        DIRECTORIES ${_qwen3_asr_runtime_dependency_directories}
+        DESTINATION "${QWEN3_ASR_RUNTIME_INSTALL_DIR}"
+        COMPONENT qwen3_asr)
 endif()

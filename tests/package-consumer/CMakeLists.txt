@@ -34,7 +34,7 @@ if(BUILD_TESTING AND (QWEN3_ASR_TEST_AUDIO OR QWEN3_ASR_TEST_TRANSCRIPT))
 
     get_filename_component(_qwen3_asr_project_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
     add_executable(qwen3_asr_model_integration_test
-        "${_qwen3_asr_project_root}/tests/model_integration_test.cpp")
+        "${_qwen3_asr_project_root}/tests/integration/model_integration_test.cpp")
     target_link_libraries(qwen3_asr_model_integration_test PRIVATE qwen3::asr)
 
     if(WIN32)

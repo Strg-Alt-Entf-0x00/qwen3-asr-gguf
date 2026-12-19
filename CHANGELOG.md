@@ -2,6 +2,12 @@
 
 ## 0.1.0 - Unreleased
 
+- Added an optional native benchmark under `benchmarks/`, with explicit model,
+  corpus, and output paths; benchmark targets remain outside release packages.
+- Organized offline C++ tests under `tests/unit/`, separated the installed
+  package consumer, and made the model-backed Japanese golden test opt-in.
+- Fixed Windows package installation to resolve GGML runtime dependencies
+  from the build output directories.
 - Added the native Qwen3-ASR and ForcedAligner GGUF runtime on pinned GGML
   v1.3.0 (`1b7fc2e968acd728a254926a97e673ce375e0942`), including its upstream
   CPU, scheduler, and backend improvements.
@@ -28,8 +34,8 @@
   default backend.
 - Added a package stage that installs required GGML runtime libraries,
   bundles the permitted CUDA cuBLAS runtime dependencies with their EULA,
-  smoke-tests an installed CMake consumer, and writes backend-specific zips
-  under `.dist`.
+  smoke-tests an installed CMake consumer, and writes backend-specific ZIP
+  packages.
 - Grouped generated builds and model data outside the public source layout.
 - Added the PolyForm Noncommercial license for original project-specific
   contributions while preserving upstream and dependency notices.

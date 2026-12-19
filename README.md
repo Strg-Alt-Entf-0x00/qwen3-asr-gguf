@@ -18,7 +18,7 @@ ForcedAligner word timestamps. The native runtime builds against GGML commit
 This component does not run an HTTP server or decode audio files in its
 library API. Applications provide normalized mono `float` PCM at 16 kHz.
 Audio decoding, channel conversion, and resampling belong in the host
-application (for example, in `audio-io`).
+application.
 
 ## Build and test
 
@@ -27,6 +27,20 @@ Requirements: CMake 3.21 or newer and Visual Studio C++ tools on Windows.
 ```powershell
 .\build.ps1 -Configuration Release
 ```
+
+The standard CTest suite contains offline unit tests. A Japanese golden
+transcript regression is available separately and requires a model, a
+mono 16 kHz PCM16 WAV file, and a UTF-8 transcript file supplied by the user:
+
+```powershell
+.\build.ps1 -BuildReferenceTests `
+  -ReferenceModelPath "<path-to-model.gguf>" `
+  -ReferenceAudioPath "<path-to-japanese-audio.wav>" `
+  -ReferenceTranscriptPath "<path-to-reference-transcript.txt>"
+```
+
+This optional test is not part of the default build or hosted CI, downloads no
+data, and requires an exact Japanese transcript match.
 
 The default is a portable CPU build with AVX2 enabled. Build profiles are
 explicit and isolated:
@@ -59,11 +73,11 @@ API yet.
 
 Use `-Install` for a local development install or `-Package` to install the
 component, build and run an external CMake consumer smoke test, and create a
-zip in `.dist`. Package names include the GGML version, and install prefixes
-are isolated per backend and version. The package includes the GGML runtime
-libraries needed by the selected build. Build and test logs are recorded under
-`.logs`. Package builds refuse to overwrite an existing install prefix or
-release zip.
+ZIP package. Package names include the GGML version, and install prefixes are
+isolated per backend and version. The package includes the GGML runtime
+libraries needed by the selected build. Build and test logs are recorded
+locally. Package builds refuse to overwrite an existing install prefix or
+release archive.
 
 ```powershell
 .\build.ps1 -Package
@@ -84,11 +98,11 @@ combined with either GPU profile to exercise its runtime:
 
 ```powershell
 .\build.ps1 -Backend CUDA -CudaArchitectures 86 -Package `
-  -ModelPath ".models\gguf\qwen3-asr-0.6b-q8_0.gguf" `
-  -AlignerModelPath ".models\gguf\qwen3-forced-aligner-0.6b-q8_0.gguf"
+  -ModelPath "<path-to-asr-model.gguf>" `
+  -AlignerModelPath "<path-to-aligner-model.gguf>"
 .\build.ps1 -Backend VULKAN -Package `
-  -ModelPath ".models\gguf\qwen3-asr-0.6b-q8_0.gguf" `
-  -AlignerModelPath ".models\gguf\qwen3-forced-aligner-0.6b-q8_0.gguf"
+  -ModelPath "<path-to-asr-model.gguf>" `
+  -AlignerModelPath "<path-to-aligner-model.gguf>"
 ```
 
 For a stronger English integration test, provide a real 16 kHz mono WAV and
@@ -97,8 +111,8 @@ provided, verifies aligned words and timestamps against the audio:
 
 ```powershell
 .\build.ps1 -Backend CUDA -CudaArchitectures 86 -Package `
-  -ModelPath ".models\gguf\qwen3-asr-0.6b-q8_0.gguf" `
-  -AlignerModelPath ".models\gguf\qwen3-forced-aligner-0.6b-q8_0.gguf" `
+  -ModelPath "<path-to-asr-model.gguf>" `
+  -AlignerModelPath "<path-to-aligner-model.gguf>" `
   -ModelTestAudioPath ".\path\to\english-16khz-mono.wav" `
   -ModelTestTranscript "spoken words from the audio" `
   -ModelTestMaxWer 0.20
@@ -131,9 +145,10 @@ tools-py\qwen3_asr_convert_models_gguf.bat --model all
 ```
 
 The downloader fetches the official Qwen3-ASR 0.6B, Qwen3-ASR 1.7B, and
-Qwen3-ForcedAligner 0.6B source checkpoints into `.models/py`. The existing
-Python converter wrapper remains available for compatibility; it creates a
-separate virtual environment and installs the dependencies listed in
+Qwen3-ForcedAligner 0.6B source checkpoints to its local output directory.
+Use `--output-root` to select a different location. The existing Python
+converter wrapper remains available for compatibility; it creates a separate
+virtual environment and installs the dependencies listed in
 `tools-py/qwen3_asr_models_converter/requirements.txt`.
 
 For the Python converter, Q8_0 is the default output type. Select `f16`, `f32`,
@@ -167,10 +182,11 @@ This is a focused smoke test, not a broad multilingual or quantization-quality
 benchmark; F16/F32 inference and other audio conditions still need coverage.
 
 ```powershell
-.\\.builds\Release\Release\qwen3_asr_convert.exe `
-  --input .models\py\Qwen3-ASR-0.6B `
-  --output .models\gguf\qwen3-asr-0.6b-f16.gguf `
-  --type f16
+.\build.ps1 -Target qwen3_asr_convert -RunTarget -TargetArguments @(
+  "--input", "<path-to-safetensors-directory>",
+  "--output", "<path-to-output.gguf>",
+  "--type", "f16"
+)
 ```
 
 Native conversion defaults to F16 and protects existing output files; pass
@@ -182,10 +198,49 @@ The reusable API is declared in `<qwen3_asr/converter.h>`:
 qwen3_asr::ConverterOptions options;
 options.output_type = qwen3_asr::ConverterOutputType::Q8_0;
 const auto result = qwen3_asr::convert_safetensors_to_gguf(
-    ".models/py/Qwen3-ASR-0.6B",
-    ".models/gguf/qwen3-asr-0.6b-q8_0.gguf",
+    "<path-to-safetensors-directory>",
+    "<path-to-output.gguf>",
     options);
 ```
+
+## Benchmark
+
+The optional native benchmark is kept separate from normal builds and release
+packages. It accepts a model file, a corpus directory, and a new JSONL output
+path as explicit arguments; it does not download models or datasets.
+
+Build the benchmark and run the offline tests:
+
+```powershell
+.\build.ps1 -Backend CPU -Benchmarks
+```
+
+The corpus directory must contain `manifest.tsv` with the columns
+`language_config`, `language`, `sentence_id`, `audio`, and `text`. Each `audio`
+value is a relative path to a mono, 16 kHz, PCM16 WAV file inside that corpus
+directory. Absolute paths and paths escaping the corpus directory are rejected.
+
+Run one language subset, choosing paths and thread count for your environment:
+
+```powershell
+.\build.ps1 -Backend CPU -Benchmarks `
+  -Target benchmark_qwen3_asr -RunTarget `
+  -TargetArguments @(
+    "--model", "<path-to-model.gguf>",
+    "--corpus", "<path-to-corpus-directory>",
+    "--output", "<path-to-new-results.jsonl>",
+    "--language-config", "en_us",
+    "--language", "English",
+    "--threads", "4",
+    "--warmups", "1"
+  )
+```
+
+The JSONL output contains each reference, transcript, inference status,
+elapsed time, and real-time factor. Per-sample elapsed time includes WAV file
+loading and inference; model-load time and warm-up time are reported separately.
+Failed samples are recorded and cause a non-zero exit status. The benchmark
+target is not installed or included in release packages.
 
 ## C++ API
 
@@ -202,11 +257,11 @@ target_link_libraries(my_app PRIVATE qwen3::asr)
 #include <qwen3_asr/qwen3_asr.h>
 
 qwen3_asr::Recognizer recognizer(
-    ".models/gguf/qwen3-asr-0.6b-q8_0.gguf");
+    "<path-to-asr-model.gguf>");
 const auto transcript = recognizer.transcribe(audio_16khz_mono, "English");
 
 qwen3_asr::ForcedAligner aligner(
-    ".models/gguf/qwen3-forced-aligner-0.6b-q8_0.gguf");
+    "<path-to-aligner-model.gguf>");
 const auto words = aligner.align(audio_16khz_mono, transcript.text, "English");
 ```
 

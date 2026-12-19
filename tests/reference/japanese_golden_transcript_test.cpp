@@ -1,4 +1,4 @@
-#include "audio_wav.h"
+#include "benchmark_audio_wav.h"
 #include "qwen3_asr/qwen3_asr.h"
 
 #include <cctype>
@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("expected model, WAV audio, and UTF-8 reference transcript paths");
         }
 
-        const auto audio = qwen3_asr::detail::read_mono_16khz_wav(argv[2]);
+        const auto audio = qwen3_asr::benchmark::read_mono_16khz_wav(argv[2]);
         const auto reference = read_reference(argv[3]);
         qwen3_asr::Recognizer recognizer(argv[1]);
         const auto transcript = recognizer.transcribe(audio, "Japanese");
@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
         std::cout << "Japanese model integration test passed\n";
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "qwen3_asr_multilingual_model_test: " << error.what() << '\n';
+        std::cerr << "qwen3_asr_japanese_reference_test: " << error.what() << '\n';
         return 1;
     }
 }

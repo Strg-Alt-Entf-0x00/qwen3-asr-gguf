@@ -4,6 +4,11 @@ param(
     [ValidateSet("CPU", "CUDA", "VULKAN")]
     [string]$Backend = "CPU",
     [switch]$NativeCpu,
+    [switch]$Benchmarks,
+    [switch]$BuildReferenceTests,
+    [string]$ReferenceModelPath,
+    [string]$ReferenceAudioPath,
+    [string]$ReferenceTranscriptPath,
     [string]$CudaArchitectures,
     [string]$ModelPath,
     [string]$AlignerModelPath,
@@ -47,6 +52,17 @@ if (-not [string]::IsNullOrWhiteSpace($CudaArchitectures) -and $Backend -ne "CUD
 }
 if ($NativeCpu -and $Backend -ne "CPU") {
     throw "-NativeCpu can only be used with -Backend CPU."
+}
+$hasReferenceModel = -not [string]::IsNullOrWhiteSpace($ReferenceModelPath)
+$hasReferenceAudio = -not [string]::IsNullOrWhiteSpace($ReferenceAudioPath)
+$hasReferenceTranscript = -not [string]::IsNullOrWhiteSpace($ReferenceTranscriptPath)
+$hasReferenceInputs = $hasReferenceModel -or $hasReferenceAudio -or $hasReferenceTranscript
+if ($BuildReferenceTests -and
+    (-not $hasReferenceModel -or -not $hasReferenceAudio -or -not $hasReferenceTranscript)) {
+    throw "-BuildReferenceTests requires -ReferenceModelPath, -ReferenceAudioPath, and -ReferenceTranscriptPath."
+}
+if ($hasReferenceInputs -and -not $BuildReferenceTests) {
+    throw "Reference test paths require -BuildReferenceTests."
 }
 
 $projectRoot = $PSScriptRoot
@@ -172,9 +188,29 @@ $configureArguments = @(
     "-DCMAKE_BUILD_TYPE=$Configuration",
     "-DQWEN3_ASR_BACKEND=$Backend",
     "-DQWEN3_ASR_NATIVE_CPU=$($NativeCpu.IsPresent)",
+    "-DQWEN3_ASR_BUILD_REFERENCE_TESTS=$($BuildReferenceTests.IsPresent)",
+    "-DQWEN3_ASR_BUILD_BENCHMARKS=$($Benchmarks.IsPresent)",
     "-DBUILD_TESTING=ON",
     "-DQWEN3_ASR_BUILD_TESTS=ON"
 )
+if ($BuildReferenceTests) {
+    foreach ($referenceInput in @(
+        @{ Name = "QWEN3_ASR_REFERENCE_MODEL"; Path = $ReferenceModelPath },
+        @{ Name = "QWEN3_ASR_REFERENCE_AUDIO"; Path = $ReferenceAudioPath },
+        @{ Name = "QWEN3_ASR_REFERENCE_TRANSCRIPT"; Path = $ReferenceTranscriptPath }
+    )) {
+        $referencePath = if ([System.IO.Path]::IsPathRooted($referenceInput.Path)) {
+            $referenceInput.Path
+        } else {
+            Join-Path $projectRoot $referenceInput.Path
+        }
+        if (-not (Test-Path -LiteralPath $referencePath -PathType Leaf)) {
+            throw "Reference test input must be an existing file: $referencePath"
+        }
+        $referencePath = (Resolve-Path -LiteralPath $referencePath -ErrorAction Stop).Path
+        $configureArguments += "-D$($referenceInput.Name)=$referencePath"
+    }
+}
 if (-not [string]::IsNullOrWhiteSpace($CudaArchitectures)) {
     $configureArguments += "-DCMAKE_CUDA_ARCHITECTURES=$CudaArchitectures"
 }
@@ -240,7 +276,7 @@ if ($Package) {
     $consumerBuildLog = Join-Path $logsDirectory "${timestamp}_package-build_$buildType.log"
     $consumerTestLog = Join-Path $logsDirectory "${timestamp}_package-ctest_$buildType.log"
     $consumerConfigureArguments = @(
-        "-S", (Join-Path $projectRoot "tests\package_consumer"),
+        "-S", (Join-Path $projectRoot "tests\package-consumer"),
         "-B", $consumerBuildDirectory,
         "-DCMAKE_PREFIX_PATH=$installPrefix"
     )
