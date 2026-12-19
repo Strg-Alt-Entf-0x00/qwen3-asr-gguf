@@ -20,6 +20,15 @@ library API. Applications provide normalized mono `float` PCM at 16 kHz.
 Audio decoding, channel conversion, and resampling belong in the host
 application.
 
+## Contents
+
+- [Supported models](#supported-models)
+- [Build and test](#build-and-test)
+- [Download models](#download-models)
+- [Benchmark](#benchmark)
+- [C++ API](#c-api)
+- [Licensing](#licensing)
+
 ## Build and test
 
 Requirements: CMake 3.21 or newer and Visual Studio C++ tools on Windows.
