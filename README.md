@@ -326,6 +326,36 @@ library. Run each engine again with a new output filename and without
 `--limit` for a full-corpus comparison; benchmark outputs and downloaded data
 remain under ignored `.builds/`.
 
+### Third-party C++ upstream baseline
+
+The pinned C++ project can also be measured without starting a new process or
+reloading its model for every sample. This runner links to its public C++ API,
+loads the model once, and records the exact C++ and GGML commits. It is an
+upstream baseline, not an independent implementation; its source is part of
+this runtime's provenance. The example uses CUDA architecture 86 for an RTX
+3060; choose the architecture appropriate for the machine running the build.
+
+```powershell
+$results = ".builds\benchmark-results\librispeech-test-clean"
+New-Item -ItemType Directory -Force $results | Out-Null
+
+.\benchmarks\run_upstream_cpp_benchmark.ps1 `
+  -ModelPath ".models\gguf\qwen3-asr-0.6b-f16.gguf" `
+  -CorpusPath ".builds\benchmark-data\librispeech\test-clean-wav" `
+  -OutputPath "$results\upstream-cpp-0.6b-f16-cuda-full.jsonl" `
+  -Backend CUDA -CudaArchitectures 86 -Threads 4 -Warmups 2
+
+python .\benchmarks\summarize_benchmark.py `
+  --run "native-cuda=$results\native-cuda-0.6b-f16-full.jsonl" `
+  --run "official-python=$results\official-python-0.6b-f16-cuda-full.jsonl" `
+  --run "upstream-cpp-cuda=$results\upstream-cpp-0.6b-f16-cuda-full.jsonl" `
+  --output "$results\three-engine-comparison.json"
+```
+
+For an initial check, use a fresh output filename and add `-Limit 20` to the
+runner command. The source checkout is verified against the pinned commit and
+must remain clean; fetch it with `fetch_reference_sources.ps1` if needed.
+
 
 ## C++ API
 

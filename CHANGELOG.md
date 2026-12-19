@@ -13,6 +13,8 @@
 - Added an official Python reference runner, verified LibriSpeech test-clean
   preparation, and a standard-library summary tool for comparable WER and
   performance metrics.
+- Added an opt-in runner for measuring the pinned third-party C++ upstream
+  implementation through its API, keeping model loading outside sample timing.
 - Added the native Qwen3-ASR and ForcedAligner GGUF runtime on pinned GGML
   v1.3.0 (`1b7fc2e968acd728a254926a97e673ce375e0942`), including its upstream
   CPU, scheduler, and backend improvements.
