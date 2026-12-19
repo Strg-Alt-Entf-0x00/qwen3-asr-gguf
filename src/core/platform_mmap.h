@@ -42,7 +42,18 @@ inline bool map_file_readonly(const std::string & path, mapped_file_view & view,
         return false;
     }
 
-    HANDLE file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    int wide_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0);
+    if (wide_len <= 0) {
+        error_msg = win32_error_string(("Invalid UTF-8 file path: " + path).c_str(), GetLastError());
+        return false;
+    }
+    std::wstring wide_path(static_cast<size_t>(wide_len), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, wide_path.data(), wide_len) <= 0) {
+        error_msg = win32_error_string(("Failed to convert UTF-8 file path: " + path).c_str(), GetLastError());
+        return false;
+    }
+
+    HANDLE file = CreateFileW(wide_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         error_msg = win32_error_string(("Failed to open file for mapping: " + path).c_str(), GetLastError());
@@ -68,7 +79,7 @@ inline bool map_file_readonly(const std::string & path, mapped_file_view & view,
         return false;
     }
 
-    HANDLE mapping = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
     DWORD mapping_error = GetLastError();
     CloseHandle(file);
 
@@ -123,7 +134,19 @@ inline bool map_file_readonly(const std::string & path, mapped_file_view & view,
         return false;
     }
 
-    void * addr = mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (st.st_size <= 0) {
+        error_msg = "Cannot map empty file: " + path;
+        close(fd);
+        return false;
+    }
+
+    if (static_cast<uint64_t>(st.st_size) > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+        error_msg = "File too large to map in current process: " + path;
+        close(fd);
+        return false;
+    }
+
+    void * addr = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
 
     if (addr == MAP_FAILED) {

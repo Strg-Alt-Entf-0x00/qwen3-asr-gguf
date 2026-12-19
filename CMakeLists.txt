@@ -87,6 +87,9 @@ add_library(qwen3_asr_core STATIC
 target_include_directories(qwen3_asr_core
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+)
+target_include_directories(qwen3_asr_core SYSTEM
+    PUBLIC
         "${ggml_v1_3_0_SOURCE_DIR}/include"
     PRIVATE
         "${ggml_v1_3_0_SOURCE_DIR}/src"
@@ -97,6 +100,9 @@ target_compile_definitions(qwen3_asr_core PRIVATE
 )
 target_link_libraries(qwen3_asr_core PUBLIC ggml Threads::Threads)
 target_compile_features(qwen3_asr_core PUBLIC cxx_std_20)
+if(NOT MSVC)
+    target_compile_options(qwen3_asr_core PRIVATE -Wall -Wextra)
+endif()
 
 add_library(qwen3_asr SHARED
     src/qwen3_asr.cpp
@@ -152,6 +158,13 @@ endif()
 add_executable(qwen3_asr_convert tools/qwen3_asr_convert.cpp)
 target_link_libraries(qwen3_asr_convert PRIVATE qwen3::asr)
 target_compile_features(qwen3_asr_convert PRIVATE cxx_std_20)
+if(APPLE)
+    set_target_properties(qwen3_asr PROPERTIES INSTALL_RPATH "@loader_path")
+    set_target_properties(qwen3_asr_convert PROPERTIES INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+elseif(UNIX)
+    set_target_properties(qwen3_asr PROPERTIES INSTALL_RPATH "$ORIGIN")
+    set_target_properties(qwen3_asr_convert PROPERTIES INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+endif()
 install(TARGETS qwen3_asr_convert
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
     COMPONENT qwen3_asr)
@@ -217,6 +230,32 @@ if(QWEN3_ASR_BUILD_TESTS AND BUILD_TESTING)
             VERBATIM)
     endif()
     add_test(NAME qwen3_asr_converter_test COMMAND qwen3_asr_converter_test)
+
+    add_executable(qwen3_asr_math_and_runtime_test tests/math_and_runtime_test.cpp)
+    target_link_libraries(qwen3_asr_math_and_runtime_test PRIVATE qwen3::asr qwen3_asr_core ggml)
+    target_compile_features(qwen3_asr_math_and_runtime_test PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(qwen3_asr_math_and_runtime_test PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(qwen3_asr_math_and_runtime_test PRIVATE -Wall -Wextra)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET qwen3_asr_math_and_runtime_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:qwen3_asr>"
+                "$<TARGET_FILE_DIR:qwen3_asr_math_and_runtime_test>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:ggml>"
+                "$<TARGET_FILE_DIR:qwen3_asr_math_and_runtime_test>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:ggml-base>"
+                "$<TARGET_FILE_DIR:qwen3_asr_math_and_runtime_test>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:ggml-cpu>"
+                "$<TARGET_FILE_DIR:qwen3_asr_math_and_runtime_test>"
+            VERBATIM)
+    endif()
+    add_test(NAME qwen3_asr_math_and_runtime_test COMMAND qwen3_asr_math_and_runtime_test)
 endif()
 
 set(QWEN3_ASR_RUNTIME_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}")

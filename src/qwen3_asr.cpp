@@ -148,12 +148,18 @@ std::vector<AlignedWord> ForcedAligner::align(
 
     std::vector<AlignedWord> words;
     words.reserve(result.words.size());
+    const auto max_samples = static_cast<std::int64_t>(mono_16khz.size());
     std::int64_t previous_end = 0;
     for (const auto& word : result.words) {
-        const auto start = seconds_to_samples(word.start);
-        const auto end = seconds_to_samples(word.end);
-        if (start > end || start < previous_end ||
-            static_cast<std::uint64_t>(end) > mono_16khz.size()) {
+        auto start = seconds_to_samples(word.start);
+        auto end = seconds_to_samples(word.end);
+        if (start == max_samples + 1) {
+            start = max_samples;
+        }
+        if (end == max_samples + 1) {
+            end = max_samples;
+        }
+        if (start > end || start < previous_end || end > max_samples) {
             throw std::runtime_error("forced aligner returned timestamps outside the audio range");
         }
         words.push_back({word.word, start, end, std::nullopt});

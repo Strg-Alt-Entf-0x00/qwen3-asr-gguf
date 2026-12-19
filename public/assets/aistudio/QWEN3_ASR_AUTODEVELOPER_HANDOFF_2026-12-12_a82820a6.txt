@@ -1,0 +1,342 @@
+QWEN3-ASR-GGUF AUTODEVELOPER HANDOFF
+Prepared: 2026-12-12 20:54 CET
+Target workspace: D:\github-repositorys\CPP\qwen3-asr-gguf
+Purpose: Start a fresh autonomous development session and take this component
+from an empty standalone workspace to a tested, release-ready C++ project.
+
+======================================================================
+CURRENT IMPLEMENTATION UPDATE
+======================================================================
+
+This handoff began as an initial project plan. The implementation has since
+advanced and the decisions below supersede any conflicting requirements in
+the historical plan:
+
+- The native inference runtime is based on MIT-licensed
+  `predict-woo/qwen3-asr.cpp` commit
+  `6dcc586e5073fd6e85ee5728e75f0903d6c70c6c`, adapted to GGML v1.2.0 commit
+  `4b326040f9303c302abf1ab9703261be2286b167`.
+- The downloader fetches three pinned F16 GGUFs from
+  `Jaffe2718/Qwen3-ASR-GGUF` revision
+  `96fa8ec808ce00bca68fa835209fc8c74424ccb9`, verifies their sizes, hashes,
+  GGUF headers, and tensor counts, and stages publication.
+- There is no Safetensors-to-GGUF converter in this product. `audio.cpp` is
+  used only as a downloader dependency; the inference runtime is independent.
+- The public library receives normalized mono 16 kHz float PCM; applications
+  own decoding, resampling, and channel conversion. No HTTP server is included.
+- Windows/MSVC CPU tests pass for four English LibriSpeech fixtures, one
+  Japanese ASR fixture, and English forced alignment with the pinned 0.6B
+  ASR/aligner models. The exact pinned 1.7B GGUF passes all four English
+  LibriSpeech fixtures at the configured WER limit (maximum observed 0.111).
+  Both pinned F16 ASR models also complete a 112-clip FLEURS smoke subset in
+  seven languages; per-language WER/CER results and limitations are recorded
+  in `.docs/QWEN3_ASR_DESIGN.md` and `.data/fleurs-smoke/evaluation/`.
+  A pinned CC BY 4.0 AMI `sdm` subset adds 16 far-field spontaneous English
+  meeting clips, scored on both models (0.6B WER 29.4%, one language mismatch;
+  1.7B WER 26.5%, no language mismatches). Corpus download/evaluation tooling
+  and per-clip reports are local under `.data/ami-smoke/`. This exploratory
+  sample is not broad enough to qualify general spontaneous/noisy speech.
+  A 32-clip pinned CC BY 4.0 LibriSpeech `test-other` subset scores 4.5% WER
+  (0.6B) and 3.8% WER (1.7B); results and limits are in
+  `.docs/QWEN3_ASR_DESIGN.md` and `.data/librispeech-other-smoke/`.
+  Clean default FetchContent passes. The `qwen3_asr` install component omits
+  downloader-only build artifacts, and an external `find_package` consumer
+  builds and loads the installed model.
+- SinfonAI integration remains deferred until the standalone package gates
+  pass. Use the pinned GGUF downloader workflow rather than the historical
+  Safetensors conversion workflow described below.
+
+Treat sections below as research history where they conflict with this update.
+
+======================================================================
+1. PRODUCT DIRECTION AND NON-NEGOTIABLES
+======================================================================
+
+Build an independent C++20/23 component for native Qwen3-ASR and
+Qwen3-ForcedAligner inference using GGML/GGUF. SinfonAI must not need a Python
+runtime, Python package installation, PyTorch, or a Python child process.
+
+The target model scope is:
+- Qwen3-ASR 0.6B
+- Qwen3-ASR 1.7B
+- Qwen3-ForcedAligner 0.6B
+
+The app must download original upstream model checkpoints and perform any
+required conversion locally through native C++ code. Do not use a third-party
+pre-converted GGUF model repository as the production model source. Preserve
+source revision, file hashes, conversion options, and output hashes so the
+result can be reproduced and inspected.
+
+GGUF is a container format, not a universal model converter. Tensor mappings,
+metadata, tokenizers, audio front ends, and possibly separate audio/model
+components are architecture-specific. Shared GGUF writing and tensor utilities
+are encouraged; each architecture still needs a correct, tested importer.
+
+The exception agreed for Cover-Art is intentional: if its native C++ backend
+can securely load an original Safetensors checkpoint directly, it does not
+need conversion just to make every model GGUF.
+
+Keep FireRedVAD separate. It has a different architecture and original
+checkpoint format; its native converter belongs in the FireRedVAD component,
+not in this Qwen project.
+
+Use Python only in isolated reference/validation environments if necessary.
+Python must not be required by the product, project build, installed package,
+or normal tests. Retain the Python reference until C++ conversion and inference
+have passed explicit parity gates; archive it only after that evidence exists.
+
+Do not claim to outperform the original implementation or a market leader
+without an apples-to-apples, reproducible benchmark and quality comparison.
+Report measured results and limitations honestly.
+
+======================================================================
+2. VERIFIED STARTING STATE
+======================================================================
+
+- The standalone target directory existed but was empty and had no local Git
+  repository when inspected on 2026-12-12. Verify its contents and any GitHub
+  remote again before initializing Git or overwriting anything.
+- SinfonAI has a small vendored scaffold at:
+  D:\github-repositorys\ai-projects\sinfonai\third_party\qwen3-asr-gguf
+- That scaffold is not a working ASR engine. Its Engine currently checks a
+  GGUF header, buffers 16 kHz PCM, and returns a "decoder pending" error from
+  partial/final inference. It has no functional GGML inference graph and no
+  model converter. Do not treat successful compilation of this scaffold as
+  inference support.
+- Its current public API is in include/qwen3_asr.h and has RuntimeConfig,
+  Engine, TranscriptResult, PartialCallback, and alignLyrics. Review and
+  improve it rather than preserving incomplete behavior for compatibility.
+- Its CMake project only declares a minimal qwen3_asr target. It does not yet
+  provide a complete install/export package, converter, examples, or real
+  model-backed tests.
+- SinfonAI currently enables Qwen support optionally and can add either a
+  local checkout or the vendored scaffold. Integrate the standalone project
+  into SinfonAI only after the standalone API and tests are stable.
+
+Original Hugging Face model tree contents were inspected on 2026-12-12:
+- Qwen/Qwen3-ASR-0.6B has a single model.safetensors plus model/tokenizer and
+  audio preprocessing configuration files.
+- Qwen/Qwen3-ASR-1.7B has two Safetensors shards and
+  model.safetensors.index.json, plus tokenizer/configuration files.
+- Qwen/Qwen3-ForcedAligner-0.6B has a single model.safetensors plus
+  tokenizer/configuration files.
+
+Sources:
+- https://huggingface.co/Qwen/Qwen3-ASR-0.6B
+- https://huggingface.co/Qwen/Qwen3-ASR-1.7B
+- https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B
+
+Recheck upstream revisions, files, licensing, model documentation, and hashes
+at implementation time. The tree contents above are an observation, not a
+promise that upstream main will remain unchanged.
+
+======================================================================
+3. FIRST SESSION WORK: REFERENCE IMPLEMENTATIONS
+======================================================================
+
+Create local-only reference material before implementing the model:
+
+1. Research the official Qwen3-ASR Python implementation and model cards.
+   Identify the canonical source repository, exact commit/revision, dependencies,
+   inference arguments, preprocessing, prompting, tokenization, chunking,
+   language handling, timestamps, and forced-alignment behavior.
+2. Search GitHub for the strongest existing C++/GGML implementation or
+   conversion tools. Verify it actually performs inference, which model
+   versions it supports, its last activity, license, model format, tests, and
+   benchmark method. Do not assume a repository is functional based on its
+   README or name alone.
+3. Put reference-only checkouts and small source snapshots under the local
+   .reference_codes directory. Record source URLs, commits, licenses, and the
+   reason each source was selected. Do not copy reference code into the product
+   until its license and attribution requirements have been reviewed.
+4. Run reference code in isolated environments. Do not install dependencies
+   globally. Do not run downloaded scripts with credentials or unrestricted
+   access. Do not load arbitrary pickle checkpoints with unsafe deserialization.
+5. Keep original model weights out of Git. Check disk space before downloads;
+   record model revision, each source file size/hash, and exact conversion
+   settings.
+
+Benchmark/reference work is local-only. Save every run in .data using a
+sortable timestamp prefix, for example:
+
+  YYYY-MM-DD_HH-mm-ss_qwen3-asr-0.6b_cpu_baseline/
+  YYYY-MM-DD_HH-mm-ss_qwen3-aligner-0.6b_quality/
+
+Each run should contain machine-readable raw results (CSV or JSON), console
+logs, and a manifest recording source commits, model hashes, quantization,
+compiler/build flags, OS, CPU/GPU, driver/backend, thread count, warm-up count,
+number of repetitions, and dataset/license. Keep a concise human-readable
+summary with the raw results. Never commit model weights or benchmark output.
+
+======================================================================
+4. MODEL AND CONVERTER DESIGN
+======================================================================
+
+Before coding, derive the exact architecture and file requirements from the
+official configs, tensor names/shapes, implementation, and GGUF runtime
+requirements. Establish whether ASR needs one GGUF or multiple files, and how
+the ForcedAligner consumes its model and tokenizer. Do not infer this only from
+filenames or the existing scaffold.
+
+Implement a native C++ Safetensors importer/converter that:
+- supports a single Safetensors file and indexed/sharded checkpoints;
+- validates header lengths, JSON, offsets, tensor shapes/types, file bounds,
+  integer overflow, duplicate/unexpected names, and required tensor coverage;
+- never executes Python, Pickle, or model-provided code;
+- maps Qwen source names and layouts to the exact runtime GGUF schema;
+- includes all required model, tokenizer, audio, and alignment metadata;
+- supports measured, documented output precisions/quantizations only;
+- provides progress and cooperative cancellation for large checkpoints;
+- verifies source file hashes and converted output structure;
+- writes to a staging file and publishes atomically only after validation;
+- preserves existing good outputs if conversion fails or is cancelled.
+
+Prefer a reusable internal GGUF writer/validator with model-specific converter
+roles over a misleading "universal converter" API. Avoid bringing a large
+unnecessary framework into the runtime dependency tree.
+
+For quantization, start with a high-quality reference format, then add smaller
+formats only after model-specific quality tests show acceptable degradation.
+Measure both conversion/runtime memory and inference quality; do not assume
+text-model quantization behavior automatically transfers to audio encoders or
+forced alignment.
+
+======================================================================
+5. NATIVE RUNTIME REQUIREMENTS
+======================================================================
+
+Implement and validate actual GGML graphs; no placeholder or success-shaped
+fallback may remain. At minimum:
+- load and validate each supported GGUF architecture and required tensors;
+- report unsupported/corrupt files as explicit errors before inference;
+- support 16 kHz mono float input and the model's exact feature extraction,
+  normalization, audio-token construction, prompt format, decoder, stopping,
+  and language behavior;
+- support Qwen3-ASR 0.6B and 1.7B;
+- support ForcedAligner 0.6B with word text and start/end timestamps;
+- implement partial/chunked transcription only if verified against the actual
+  model's intended semantics; avoid duplicate/dropped text at chunk boundaries;
+- keep inference and conversion state separate, with deterministic unload,
+  cancellation, resource cleanup, and clear thread-safety rules;
+- support CPU first, then optional GGML CUDA/Vulkan/etc backends where available;
+- expose runtime/backend/model metadata and actionable errors.
+
+Preserve a clean, app-neutral public C++ API. Consider the existing SinfonAI
+IVoiceAsrBackend boundary as an adapter target, not as a dependency of this
+standalone library. Keep model-download/UI/path policy outside the Qwen engine.
+
+======================================================================
+6. TESTING AND QUALITY GATES
+======================================================================
+
+Default build/tests must not download multi-gigabyte weights or require Python.
+Add focused offline tests for:
+- GGUF header and metadata parsing, malformed/truncated files, overflow and
+  invalid tensor offsets;
+- Safetensors header/index/shard validation and malicious/boundary fixtures;
+- source-to-GGUF tensor mapping, expected tensor coverage, tokenizer and
+  metadata serialization;
+- failed/cancelled conversion preserving existing outputs;
+- public API construction, move/lifetime rules, unloaded/error states, and
+  backend-optional builds.
+
+Add opt-in integration tests for real model files; skip clearly if the user
+has not supplied models. Verify:
+- conversion completes for all three model targets and output loads in the
+  native engine;
+- transcripts against licensed, fixed audio references using WER/CER and
+  language identification metrics;
+- partial/final output consistency, latency to first partial/final, and
+  bounded-memory behavior;
+- ForcedAligner word coverage, missing/extra words, timestamp MAE/median/p95,
+  boundary error, and monotonic/non-overlapping timestamp invariants.
+
+Compare original Python, best verified existing C++ implementation (if any),
+and this implementation on the same hardware, audio, model revision, decode
+settings, and comparable precision. Record quality and speed together.
+Measure cold and warm runs, median and p95 latency, real-time factor,
+throughput, peak process memory, and CPU/GPU utilization. Use repeated runs and
+document variance. If model quantizations differ, report that explicitly.
+
+Do not publish "faster/better than the market leader" unless the data supports
+the precise claim. Benchmark failures and known limitations must remain visible.
+
+======================================================================
+7. RELEASE-READY PROJECT ENGINEERING
+======================================================================
+
+Build a standalone project following the established sibling component
+conventions without copying unrelated infrastructure:
+- CMake 3.21+ (or justify a different minimum), C++20, target alias such as
+  qwen3::asr, static/shared selection if useful, exported install package, and
+  a successful external find_package consumer;
+- predictable dependency handling: pinned GGML revision for standalone
+  builds, reuse parent-provided GGML when present, no duplicate GGML build;
+- examples for offline transcription and forced alignment;
+- CTest unit, API, conversion, and opt-in real-model integration coverage;
+- MSVC, GCC, and Clang builds; warnings enabled; sanitizer/fuzzer options where
+  supported; Windows Unicode paths and robust filesystem/error handling;
+- clear licenses for project code, GGML dependencies, model weights, and
+  reference material, kept distinct;
+- concise public README, changelog, API docs, reproducible build instructions,
+  supported model/format matrix, and honest performance results.
+
+No secrets, model weights, private plans, raw corpora, or reference checkouts
+may be included in a public release. Public README/changelog must not name
+private dot-prefixed working directories or point to material inside them.
+Keep local-only data excluded by the root .gitignore. Check staged paths
+explicitly; never use an indiscriminate git add -A.
+
+Before release, run clean configure/build/test, package-consumer validation,
+model conversion/inference tests for every claimed target, formatting/diff
+checks, license review, dependency/source revision review, and a final Git
+status/staged-file audit. Do not commit, push, publish, or rewrite remote
+history without the user's explicit approval. The user intends to perform an
+independent AI review before publication.
+
+======================================================================
+8. SINFONAI INTEGRATION - ONLY AFTER STANDALONE GATES PASS
+======================================================================
+
+After the standalone package is functional and release-ready:
+- replace the incomplete vendored Qwen scaffold with the standalone package
+  through the project's standard dependency method and a reviewed immutable
+  revision;
+- adapt it behind SinfonAI's existing voice backend interface;
+- change catalog entries to fetch only the supported pinned GGUF files and
+  verify the downloader's manifest/hashes before enabling inference;
+- represent all required ASR and aligner artifacts explicitly in the catalog;
+- add UI status/progress/cancel/error handling without exposing model-specific
+  downloader internals;
+- verify end-to-end first-run installation, repeat/update behavior, offline
+  runtime after install, model removal/import, and no Python process/dependency.
+
+Do not change SinfonAI's catalog to claim Qwen downloads are working until
+the pinned-GGUF-download -> integrity-validation -> real-inference workflow
+passes.
+
+======================================================================
+9. CURRENT RELEASE GATES
+======================================================================
+
+[x] Pin and attribute the native runtime, GGML v1.2.0, model repository, and
+    three F16 GGUF artifacts with SHA-256, size, and tensor-count checks.
+[x] Build the default FetchContent configuration and pass its offline tests.
+[x] Pass Windows/MSVC x64 AVX2 model tests: four LibriSpeech clips and
+    Japanese ASR on 0.6B; four LibriSpeech clips on the exact pinned 1.7B;
+    0.6B English forced alignment with valid timestamps.
+[x] Install only the `qwen3_asr` component and build/run an external
+    `find_package` consumer against a downloaded model.
+[x] Verify installed downloader catalog/specs and CLI help.
+[x] Download and checksum a pinned CC BY 4.0 FLEURS test subset; score 112
+    clips on both pinned ASR models and retain per-clip outputs and summaries.
+[x] Add a pinned CC BY 4.0 AMI far-field subset; score 16 spontaneous meeting
+    clips on both pinned ASR models and retain per-clip outputs and summaries.
+[x] Add a pinned CC BY 4.0 LibriSpeech test-other subset; score 32 clips on
+    both pinned ASR models and retain per-clip outputs and summaries.
+[ ] Broaden statistically meaningful multilingual, dialect, noisy, long-form,
+    performance, and memory evaluation; add other-platform/GPU builds before
+    claiming support.
+[ ] Review final source/license inventory and repository status before
+    publication; do not commit or publish without the user's approval.
+[ ] Integrate with SinfonAI only after the standalone release gates pass.

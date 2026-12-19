@@ -22,6 +22,7 @@ struct audio_encoder_hparams {
     int32_t conv_channels = 480;
     int32_t conv_out_dim = 896;
     int32_t n_mel_bins = 128;
+    int32_t n_window = 50;
     int32_t n_window_infer = 800;
     float layer_norm_eps = 1e-5f;
 };
@@ -118,8 +119,8 @@ private:
     // Parse hyperparameters from GGUF metadata
     bool parse_hparams(gguf_context * ctx, audio_encoder_model & model);
     
-    // Create tensor structures
-    bool create_tensors(gguf_context * ctx, audio_encoder_model & model);
+    // Create audio encoder tensor structures using exact GGUF shapes
+    bool create_tensors(gguf_context * ctx, ggml_context * meta_ctx, audio_encoder_model & model);
     
     // Load tensor data from file
     bool load_tensor_data(const std::string & path, gguf_context * ctx,

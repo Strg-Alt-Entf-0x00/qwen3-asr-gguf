@@ -42,9 +42,9 @@ public:
     [[nodiscard]] const std::string & get_error() const { return error_msg_; }
     
 private:
-    ggml_cgraph * build_graph_conv(int n_frames);
-    ggml_cgraph * build_graph_encoder(int n_ctx);
-    
+    ggml_cgraph * build_graph_conv(int chunk_frames, int n_chunks);
+    bool run_transformer_window(const float * window_input, int64_t n_ctx, float * window_output);
+
     bool compute_graph(ggml_cgraph * graph);
     
     audio_encoder_model model_;

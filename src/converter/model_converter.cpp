@@ -23,6 +23,7 @@
 #include <regex>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -43,11 +44,26 @@ struct Params {
     std::string name;
     int32_t audio_layers = 18, audio_d = 896, audio_heads = 14, audio_ffn = 3584;
     int32_t mel_bins = 128, conv_channels = 480;
+    int32_t audio_n_window = 50, audio_n_window_infer = 800;
+    float audio_layer_norm_eps = 1e-5f;
     int32_t text_layers = 28, text_hidden = 1024, text_heads = 16, text_kv = 8;
     int32_t text_intermediate = 3072, text_head_dim = 128, vocab = 151936;
     float rope_theta = 1000000.0f, rms_eps = 1e-6f;
     int32_t audio_start = 151669, audio_end = 151670, audio_pad = 151676;
-    int32_t classify_num = 5000, timestamp_token = 151705;
+    int32_t classify_num = 5000, timestamp_token = 151705, timestamp_segment_time = 80;
+};
+
+struct PlannedTensor {
+    std::string hf_name;
+    std::string ggml_name;
+    std::filesystem::path shard_path;
+    converter::SafetensorsTensorInfo info;
+    uint64_t shard_data_offset = 0;
+    ggml_type target_type = GGML_TYPE_F32;
+    int ndims = 1;
+    int64_t ne[GGML_MAX_DIMS] = {1, 1, 1, 1};
+    uint64_t row_count = 1;
+    uint64_t row_width = 1;
 };
 
 std::string utf8(const std::filesystem::path &p) {
@@ -116,15 +132,15 @@ Params load_params(const std::filesystem::path &root) {
     Json x = t.value("text_config", Json::object());
     Params p;
     p.forced = model_type == "qwen3_forced_aligner";
-    p.name = p.forced ? "Qwen3-ForcedAligner-0.6B"
-                      : (std::filesystem::exists(root / "model.safetensors.index.json") ? "Qwen3-ASR-1.7B"
-                                                                                        : "Qwen3-ASR-0.6B");
     p.audio_layers = i32(a, "encoder_layers", i32(a, "num_hidden_layers", 18));
     p.audio_d = i32(a, "d_model", 896);
     p.audio_heads = i32(a, "encoder_attention_heads", 14);
     p.audio_ffn = i32(a, "encoder_ffn_dim", 3584);
     p.mel_bins = i32(a, "num_mel_bins", 128);
     p.conv_channels = i32(a, "downsample_hidden_size", 480);
+    p.audio_n_window = i32(a, "n_window", 50);
+    p.audio_n_window_infer = i32(a, "n_window_infer", 800);
+    p.audio_layer_norm_eps = f32(a, "layer_norm_eps", 1e-5f);
     p.text_layers = i32(x, "num_hidden_layers", 28);
     p.text_hidden = i32(x, "hidden_size", 1024);
     p.text_heads = i32(x, "num_attention_heads", 16);
@@ -140,10 +156,17 @@ Params load_params(const std::filesystem::path &root) {
     if (p.forced) {
         p.classify_num = i32(t, "classify_num", 5000);
         p.timestamp_token = i32(c, "timestamp_token_id", 151705);
+        p.timestamp_segment_time = i32(c, "timestamp_segment_time", 80);
     }
+    p.name = p.forced
+                 ? "Qwen3-ForcedAligner-0.6B"
+                 : ((std::filesystem::exists(root / "model.safetensors.index.json") || p.text_hidden >= 2048)
+                        ? "Qwen3-ASR-1.7B"
+                        : "Qwen3-ASR-0.6B");
     if (p.audio_layers <= 0 || p.audio_d <= 0 || p.audio_heads <= 0 || p.audio_ffn <= 0 || p.mel_bins <= 0 ||
-        p.conv_channels <= 0 || p.text_layers <= 0 || p.text_hidden <= 0 || p.text_heads <= 0 || p.text_kv <= 0 ||
-        p.text_intermediate <= 0 || p.text_head_dim <= 0 || p.vocab <= 0 || (p.forced && p.classify_num <= 0))
+        p.conv_channels <= 0 || p.audio_n_window <= 0 || p.audio_n_window_infer <= 0 || p.text_layers <= 0 ||
+        p.text_hidden <= 0 || p.text_heads <= 0 || p.text_kv <= 0 || p.text_intermediate <= 0 ||
+        p.text_head_dim <= 0 || p.vocab <= 0 || (p.forced && (p.classify_num <= 0 || p.timestamp_segment_time <= 0)))
         throw std::runtime_error("Model configuration contains non-positive dimensions");
     return p;
 }
@@ -246,53 +269,157 @@ uint64_t elements(const std::vector<uint64_t> &s) {
     return n;
 }
 
-std::vector<float> read_float_tensor(const converter::SafetensorsTensorInfo &t, const std::filesystem::path &p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f)
-        throw std::runtime_error("Cannot open Safetensors shard '" + utf8(p) + "'");
-    auto header = converter::read_safetensors_header(p);
-    f.seekg(static_cast<std::streamoff>(header.data_offset + t.data_begin));
-    uint64_t bytes = t.data_end - t.data_begin;
-    if (bytes > std::numeric_limits<size_t>::max() ||
-        bytes > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max()))
-        throw std::runtime_error("Tensor '" + t.name + "' is too large for this platform");
-    std::vector<uint8_t> raw(static_cast<size_t>(bytes));
-    if (!f.read(reinterpret_cast<char *>(raw.data()), static_cast<std::streamsize>(raw.size())))
-        throw std::runtime_error("Truncated tensor '" + t.name + "'");
-    uint64_t n = elements(t.shape);
-    if (n > std::numeric_limits<size_t>::max())
-        throw std::runtime_error("Tensor '" + t.name + "' is too large for this platform");
-    std::vector<float> out(static_cast<size_t>(n));
-    if (t.dtype == "F32") {
-        if (n > UINT64_MAX / sizeof(float))
-            throw std::runtime_error("F32 tensor size overflows");
-        if (bytes != n * 4)
-            throw std::runtime_error("Invalid F32 tensor byte count for '" + t.name + "'");
-        std::memcpy(out.data(), raw.data(), raw.size());
-    } else if (t.dtype == "F16") {
-        if (n > UINT64_MAX / sizeof(uint16_t))
-            throw std::runtime_error("F16 tensor size overflows");
-        if (bytes != n * 2)
-            throw std::runtime_error("Invalid F16 tensor byte count for '" + t.name + "'");
-        for (uint64_t i = 0; i < n; ++i) {
-            const uint16_t h = static_cast<uint16_t>(raw[2 * i]) | (static_cast<uint16_t>(raw[2 * i + 1]) << 8);
-            out[i] = ggml_fp16_to_fp32(static_cast<ggml_fp16_t>(h));
+ggml_type select_target_type(const converter::SafetensorsTensorInfo &ti, const std::string &mapped_name,
+                             ConverterOutputType output_type, uint64_t &out_row_count, uint64_t &out_row_width) {
+    if (ti.shape.empty()) {
+        out_row_count = 1;
+        out_row_width = 1;
+    } else if (ti.shape.size() == 1) {
+        out_row_count = 1;
+        out_row_width = ti.shape[0];
+    } else {
+        out_row_width = ti.shape.back();
+        const std::vector<uint64_t> leading_shape(ti.shape.begin(), ti.shape.end() - 1);
+        out_row_count = elements(leading_shape);
+    }
+
+    if (ti.shape.size() <= 1 || output_type == ConverterOutputType::F32) {
+        return GGML_TYPE_F32;
+    }
+    if (output_type == ConverterOutputType::F16 || !quantized_name(mapped_name)) {
+        return GGML_TYPE_F16;
+    }
+    const ggml_type quant_type = output_type == ConverterOutputType::Q8_0 ? GGML_TYPE_Q8_0 : GGML_TYPE_Q4_1;
+    const int64_t block_size = ggml_blck_size(quant_type);
+    if (block_size > 0 && out_row_width % static_cast<uint64_t>(block_size) == 0 &&
+        out_row_width <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) &&
+        out_row_count <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        const size_t row_size = ggml_row_size(quant_type, static_cast<int64_t>(out_row_width));
+        if (out_row_count == 0 || row_size <= std::numeric_limits<size_t>::max() / static_cast<size_t>(out_row_count)) {
+            return quant_type;
         }
-    } else if (t.dtype == "BF16") {
-        if (n > UINT64_MAX / sizeof(uint16_t))
-            throw std::runtime_error("BF16 tensor size overflows");
-        if (bytes != n * 2)
-            throw std::runtime_error("Invalid BF16 tensor byte count for '" + t.name + "'");
-        for (uint64_t i = 0; i < n; ++i) {
-            uint16_t u = static_cast<uint16_t>(raw[2 * i]) | (static_cast<uint16_t>(raw[2 * i + 1]) << 8);
-            uint32_t x = static_cast<uint32_t>(u) << 16;
-            std::memcpy(&out[i], &x, 4);
+    }
+    return GGML_TYPE_F16;
+}
+
+void decode_chunk_to_f32(const std::string &dtype, const std::string &tensor_name, const uint8_t *raw,
+                         uint64_t elem_count, float *dst) {
+    if (dtype == "F32") {
+        if (elem_count > 0) {
+            std::memcpy(dst, raw, static_cast<size_t>(elem_count) * sizeof(float));
+        }
+    } else if (dtype == "F16") {
+        for (uint64_t i = 0; i < elem_count; ++i) {
+            const uint16_t h = static_cast<uint16_t>(raw[2 * i]) | (static_cast<uint16_t>(raw[2 * i + 1]) << 8);
+            dst[i] = ggml_fp16_to_fp32(static_cast<ggml_fp16_t>(h));
+        }
+    } else if (dtype == "BF16") {
+        for (uint64_t i = 0; i < elem_count; ++i) {
+            const uint16_t u = static_cast<uint16_t>(raw[2 * i]) | (static_cast<uint16_t>(raw[2 * i + 1]) << 8);
+            const uint32_t x = static_cast<uint32_t>(u) << 16;
+            std::memcpy(&dst[i], &x, sizeof(float));
         }
     } else {
-        throw std::runtime_error("Unsupported tensor dtype '" + t.dtype + "' for '" + t.name +
+        throw std::runtime_error("Unsupported tensor dtype '" + dtype + "' for '" + tensor_name +
                                  "' (supported source dtypes: F32, F16, BF16)");
     }
-    return out;
+}
+
+size_t stream_convert_tensor_to_file(const PlannedTensor &pt, std::ifstream &shard_stream, FILE *out_file,
+                                     const std::filesystem::path &out_path, const ConverterOptions &opt,
+                                     std::vector<uint8_t> &raw_buf, std::vector<float> &float_buf,
+                                     std::vector<uint8_t> &out_bytes) {
+    const auto &t = pt.info;
+    const uint64_t src_elem_bytes = (t.dtype == "F32") ? 4ull : 2ull;
+    const uint64_t total_elems = elements(t.shape);
+    const uint64_t abs_offset = pt.shard_data_offset + t.data_begin;
+    if (abs_offset > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max())) {
+        throw std::runtime_error("Tensor '" + t.name + "' offset exceeds platform stream limits");
+    }
+
+    shard_stream.clear();
+    shard_stream.seekg(static_cast<std::streamoff>(abs_offset), std::ios::beg);
+    if (!shard_stream) {
+        throw std::runtime_error("Failed to seek tensor '" + t.name + "' in Safetensors shard");
+    }
+
+    // Stream in <= 4M-element chunks (~16 MB F32 + <=16 MB raw/out -> <40 MB constant RAM)
+    constexpr uint64_t kMaxChunkElements = 4ull * 1024ull * 1024ull;
+    size_t total_written = 0;
+
+    if (pt.target_type == GGML_TYPE_F32 || pt.target_type == GGML_TYPE_F16) {
+        uint64_t remaining = total_elems;
+        while (remaining > 0) {
+            if (opt.should_cancel && opt.should_cancel()) {
+                throw std::runtime_error("Model conversion cancelled");
+            }
+            const uint64_t chunk_elems = std::min(remaining, kMaxChunkElements);
+            const size_t chunk_raw_bytes = static_cast<size_t>(chunk_elems * src_elem_bytes);
+            raw_buf.resize(chunk_raw_bytes);
+            if (!shard_stream.read(reinterpret_cast<char *>(raw_buf.data()),
+                                   static_cast<std::streamsize>(chunk_raw_bytes))) {
+                throw std::runtime_error("Truncated tensor '" + t.name + "'");
+            }
+            float_buf.resize(static_cast<size_t>(chunk_elems));
+            decode_chunk_to_f32(t.dtype, t.name, raw_buf.data(), chunk_elems, float_buf.data());
+
+            if (pt.target_type == GGML_TYPE_F32) {
+                const size_t write_bytes = static_cast<size_t>(chunk_elems) * sizeof(float);
+                if (std::fwrite(float_buf.data(), 1, write_bytes, out_file) != write_bytes) {
+                    throw std::runtime_error("Failed to write tensor payload '" + pt.ggml_name + "' to '" +
+                                             utf8(out_path) + "'");
+                }
+                total_written += write_bytes;
+            } else {
+                const size_t write_bytes = static_cast<size_t>(chunk_elems) * sizeof(ggml_fp16_t);
+                out_bytes.resize(write_bytes);
+                ggml_fp32_to_fp16_row(float_buf.data(), reinterpret_cast<ggml_fp16_t *>(out_bytes.data()),
+                                      static_cast<int64_t>(chunk_elems));
+                if (std::fwrite(out_bytes.data(), 1, write_bytes, out_file) != write_bytes) {
+                    throw std::runtime_error("Failed to write tensor payload '" + pt.ggml_name + "' to '" +
+                                             utf8(out_path) + "'");
+                }
+                total_written += write_bytes;
+            }
+            remaining -= chunk_elems;
+        }
+    } else {
+        const size_t row_size = ggml_row_size(pt.target_type, static_cast<int64_t>(pt.row_width));
+        const uint64_t rows_per_chunk = std::max<uint64_t>(1, kMaxChunkElements / std::max<uint64_t>(1, pt.row_width));
+        uint64_t remaining_rows = pt.row_count;
+        while (remaining_rows > 0) {
+            if (opt.should_cancel && opt.should_cancel()) {
+                throw std::runtime_error("Model conversion cancelled");
+            }
+            const uint64_t chunk_rows = std::min(remaining_rows, rows_per_chunk);
+            const uint64_t chunk_elems = chunk_rows * pt.row_width;
+            const size_t chunk_raw_bytes = static_cast<size_t>(chunk_elems * src_elem_bytes);
+            raw_buf.resize(chunk_raw_bytes);
+            if (!shard_stream.read(reinterpret_cast<char *>(raw_buf.data()),
+                                   static_cast<std::streamsize>(chunk_raw_bytes))) {
+                throw std::runtime_error("Truncated tensor '" + t.name + "'");
+            }
+            float_buf.resize(static_cast<size_t>(chunk_elems));
+            decode_chunk_to_f32(t.dtype, t.name, raw_buf.data(), chunk_elems, float_buf.data());
+
+            const size_t chunk_out_bytes = row_size * static_cast<size_t>(chunk_rows);
+            out_bytes.resize(chunk_out_bytes);
+            const size_t used = ggml_quantize_chunk(pt.target_type, float_buf.data(), out_bytes.data(), 0,
+                                                    static_cast<int64_t>(chunk_rows),
+                                                    static_cast<int64_t>(pt.row_width), nullptr);
+            if (used != chunk_out_bytes) {
+                throw std::runtime_error("Quantization byte count mismatch for tensor '" + pt.ggml_name + "'");
+            }
+            if (std::fwrite(out_bytes.data(), 1, chunk_out_bytes, out_file) != chunk_out_bytes) {
+                throw std::runtime_error("Failed to write tensor payload '" + pt.ggml_name + "' to '" +
+                                         utf8(out_path) + "'");
+            }
+            total_written += chunk_out_bytes;
+            remaining_rows -= chunk_rows;
+        }
+    }
+
+    return total_written;
 }
 
 void set_metadata(gguf_context *g, const Params &p, ConverterOutputType out) {
@@ -320,15 +447,18 @@ void set_metadata(gguf_context *g, const Params &p, ConverterOutputType out) {
     gguf_set_val_u32(g, "qwen3-asr.audio.encoder.embedding_length", static_cast<uint32_t>(p.audio_d));
     gguf_set_val_u32(g, "qwen3-asr.audio.encoder.attention.head_count", static_cast<uint32_t>(p.audio_heads));
     gguf_set_val_u32(g, "qwen3-asr.audio.encoder.feed_forward_length", static_cast<uint32_t>(p.audio_ffn));
+    gguf_set_val_f32(g, "qwen3-asr.audio.encoder.layer_norm_eps", p.audio_layer_norm_eps);
     gguf_set_val_u32(g, "qwen3-asr.audio.num_mel_bins", static_cast<uint32_t>(p.mel_bins));
     gguf_set_val_u32(g, "qwen3-asr.audio.conv_channels", static_cast<uint32_t>(p.conv_channels));
+    gguf_set_val_u32(g, "qwen3-asr.audio.n_window", static_cast<uint32_t>(p.audio_n_window));
+    gguf_set_val_u32(g, "qwen3-asr.audio.n_window_infer", static_cast<uint32_t>(p.audio_n_window_infer));
     gguf_set_val_u32(g, "qwen3-asr.audio.start_token_id", static_cast<uint32_t>(p.audio_start));
     gguf_set_val_u32(g, "qwen3-asr.audio.end_token_id", static_cast<uint32_t>(p.audio_end));
     gguf_set_val_u32(g, "qwen3-asr.audio.pad_token_id", static_cast<uint32_t>(p.audio_pad));
     if (p.forced) {
         gguf_set_val_u32(g, "qwen3-asr.classify_num", static_cast<uint32_t>(p.classify_num));
         gguf_set_val_u32(g, "qwen3-asr.timestamp_token_id", static_cast<uint32_t>(p.timestamp_token));
-        gguf_set_val_u32(g, "qwen3-asr.timestamp_segment_time", 80);
+        gguf_set_val_u32(g, "qwen3-asr.timestamp_segment_time", static_cast<uint32_t>(p.timestamp_segment_time));
     }
 
     gguf_set_val_str(g, "tokenizer.ggml.model", "gpt2");
@@ -345,8 +475,6 @@ void add_tokenizer(gguf_context *g, const std::filesystem::path &root, const Par
 
     std::map<std::string, uint32_t> reverse_vocab;
     int32_t max_id = -1;
-    // Iterate JSON as a string->integer map without relying on object iteration
-    // internals.
     for (auto it = vocab.begin(); it != vocab.end(); ++it) {
         if (!it.value().is_number_integer())
             throw std::runtime_error("vocab.json token IDs must be integers");
@@ -378,7 +506,7 @@ void add_tokenizer(gguf_context *g, const std::filesystem::path &root, const Par
         }
     }
     const auto requested_count = std::max<std::int64_t>(p.vocab, static_cast<std::int64_t>(max_id) + 1);
-    if (requested_count > kMaxVocabularySize)
+    if (requested_count < 0 || static_cast<std::size_t>(requested_count) > kMaxVocabularySize)
         throw std::runtime_error("Tokenizer vocabulary exceeds the supported size limit");
     size_t count = static_cast<size_t>(requested_count);
     std::vector<std::string> tokens(count);
@@ -460,20 +588,99 @@ void add_tokenizer(gguf_context *g, const std::filesystem::path &root, const Par
         gguf_set_val_str(g, "tokenizer.chat_template", chat->get<std::string>().c_str());
 }
 
-bool write_gguf_file(const gguf_context *context, const std::filesystem::path &path) {
+FILE *open_binary_write(const std::filesystem::path &path) {
 #ifdef _WIN32
     FILE *file = nullptr;
     if (_wfopen_s(&file, path.c_str(), L"wb") != 0)
-        return false;
+        return nullptr;
+    return file;
 #else
-    FILE *file = std::fopen(path.c_str(), "wb");
+    return std::fopen(path.c_str(), "wb");
 #endif
+}
+
+struct FileCloser {
+    void operator()(FILE *f) const {
+        if (f) {
+            std::fclose(f);
+        }
+    }
+};
+
+void write_gguf_streaming(const gguf_context *context, const std::vector<PlannedTensor> &planned,
+                          const std::filesystem::path &path, const ConverterOptions &opt) {
+    std::unique_ptr<FILE, FileCloser> file(open_binary_write(path));
     if (!file)
-        return false;
-    const bool write_ok = gguf_write_to_file_ptr(context, file, false);
-    const bool flush_ok = std::fflush(file) == 0;
-    const bool close_ok = std::fclose(file) == 0;
-    return write_ok && flush_ok && close_ok;
+        throw std::runtime_error("Failed to open GGUF output '" + utf8(path) + "' for writing");
+
+    if (!gguf_write_to_file_ptr(context, file.get(), /*only_meta=*/true))
+        throw std::runtime_error("Failed to write GGUF metadata to '" + utf8(path) + "'");
+
+    const size_t alignment = gguf_get_alignment(context);
+    std::vector<uint8_t> pad_zeros(alignment, 0);
+    std::vector<uint8_t> raw_buf;
+    std::vector<float> float_buf;
+    std::vector<uint8_t> out_bytes;
+
+    std::filesystem::path open_shard_path;
+    std::ifstream shard_stream;
+
+    size_t data_bytes_written = 0;
+    const uint64_t total_tensors = static_cast<uint64_t>(planned.size());
+
+    for (size_t i = 0; i < planned.size(); ++i) {
+        if (opt.should_cancel && opt.should_cancel())
+            throw std::runtime_error("Model conversion cancelled");
+
+        const PlannedTensor &pt = planned[i];
+        const int64_t tid = static_cast<int64_t>(i);
+        const size_t expected_offset = gguf_get_tensor_offset(context, tid);
+        const size_t expected_size = gguf_get_tensor_size(context, tid);
+        if (data_bytes_written != expected_offset) {
+            throw std::runtime_error("Internal GGUF offset mismatch for tensor '" + pt.ggml_name + "'");
+        }
+
+        if (!shard_stream.is_open() || open_shard_path != pt.shard_path) {
+            shard_stream.close();
+            shard_stream.clear();
+            shard_stream.open(pt.shard_path, std::ios::binary);
+            if (!shard_stream)
+                throw std::runtime_error("Cannot open Safetensors shard '" + utf8(pt.shard_path) + "'");
+            open_shard_path = pt.shard_path;
+        }
+
+        const size_t written = stream_convert_tensor_to_file(pt, shard_stream, file.get(), path, opt, raw_buf,
+                                                             float_buf, out_bytes);
+        if (written != expected_size) {
+            throw std::runtime_error("Converted tensor size mismatch for '" + pt.ggml_name + "'");
+        }
+        data_bytes_written += written;
+
+        if (alignment > 1) {
+            const size_t rem = data_bytes_written % alignment;
+            if (rem != 0) {
+                const size_t pad_len = alignment - rem;
+                if (std::fwrite(pad_zeros.data(), 1, pad_len, file.get()) != pad_len) {
+                    throw std::runtime_error("Failed to write alignment padding to '" + utf8(path) + "'");
+                }
+                data_bytes_written += pad_len;
+            }
+        }
+
+        if (opt.progress_callback) {
+            ConverterProgress progress;
+            progress.completed_tensors = static_cast<uint64_t>(i + 1);
+            progress.total_tensors = total_tensors;
+            progress.current_tensor_name = pt.ggml_name;
+            opt.progress_callback(progress);
+        }
+    }
+
+    if (std::fflush(file.get()) != 0)
+        throw std::runtime_error("Failed to flush GGUF output '" + utf8(path) + "'");
+    FILE *raw_file = file.release();
+    if (std::fclose(raw_file) != 0)
+        throw std::runtime_error("Failed to close GGUF output '" + utf8(path) + "'");
 }
 
 ConversionResult convert_impl(const std::filesystem::path &input, const std::filesystem::path &output,
@@ -493,17 +700,36 @@ ConversionResult convert_impl(const std::filesystem::path &input, const std::fil
     Params p = load_params(input);
 
     converter::IndexedSafetensorsCheckpoint checkpoint;
-    bool indexed = std::filesystem::is_regular_file(input / "model.safetensors.index.json");
-    if (indexed)
+    std::unordered_map<std::string, converter::SafetensorsHeader> shard_headers;
+    std::unordered_map<std::string, std::unordered_map<std::string, size_t>> shard_tensor_index;
+
+    auto cache_shard_header = [&](const std::filesystem::path &shard_path) -> const converter::SafetensorsHeader & {
+        const std::string key = utf8(shard_path);
+        auto it = shard_headers.find(key);
+        if (it != shard_headers.end())
+            return it->second;
+        auto header = converter::read_safetensors_header(shard_path);
+        std::unordered_map<std::string, size_t> index;
+        index.reserve(header.tensors.size());
+        for (size_t i = 0; i < header.tensors.size(); ++i) {
+            index.emplace(header.tensors[i].name, i);
+        }
+        shard_tensor_index.emplace(key, std::move(index));
+        auto [inserted_it, _] = shard_headers.emplace(key, std::move(header));
+        return inserted_it->second;
+    };
+
+    const bool indexed = std::filesystem::is_regular_file(input / "model.safetensors.index.json");
+    if (indexed) {
         checkpoint = converter::read_indexed_safetensors(input);
-    else {
+    } else {
         auto sf = input / "model.safetensors";
         if (!std::filesystem::is_regular_file(sf))
             throw std::runtime_error("Missing model.safetensors or model.safetensors.index.json");
         checkpoint.model_root = input;
         checkpoint.shard_paths = {sf};
-        auto h = converter::read_safetensors_header(sf);
-        for (auto &t : h.tensors) {
+        const auto &h = cache_shard_header(sf);
+        for (const auto &t : h.tensors) {
             checkpoint.tensor_shards.emplace(t.name, sf);
             checkpoint.tensor_data_bytes += t.data_end - t.data_begin;
         }
@@ -513,93 +739,73 @@ ConversionResult convert_impl(const std::filesystem::path &input, const std::fil
     if (!g)
         throw std::runtime_error("Failed to initialize GGUF writer");
     ggml_context *ctx = nullptr;
-    std::vector<std::shared_ptr<std::vector<uint8_t>>> data_buffers;
     ConversionResult result;
     try {
         set_metadata(g, p, opt.output_type);
         add_tokenizer(g, input, p);
 
+        const size_t n_tensors = checkpoint.tensor_shards.size();
         ggml_init_params ip = {0, nullptr, true};
-        ip.mem_size = checkpoint.tensor_shards.size() * ggml_tensor_overhead() * 2;
+        ip.mem_size = std::max<size_t>(1, n_tensors) * ggml_tensor_overhead() * 2 + 1024;
         ctx = ggml_init(ip);
         if (!ctx)
             throw std::runtime_error("Failed to initialize GGML tensor context");
 
+        std::vector<PlannedTensor> planned;
+        planned.reserve(n_tensors);
+
+        // Pass 1: Validate all tensor metadata & register shapes/types in GGUF (zero tensor weight RAM)
         for (const auto &[hf, shard] : checkpoint.tensor_shards) {
+            if (opt.should_cancel && opt.should_cancel())
+                throw std::runtime_error("Model conversion cancelled");
+
             auto mapped = map_name(hf);
             if (!mapped)
                 throw std::runtime_error("Unsupported tensor (no GGML mapping): '" + hf + "'");
-            const auto header = converter::read_safetensors_header(shard);
-            const converter::SafetensorsTensorInfo *ti = nullptr;
-            for (const auto &t : header.tensors)
-                if (t.name == hf) {
-                    ti = &t;
-                    break;
-                }
-            if (!ti)
+
+            const auto &header = cache_shard_header(shard);
+            const auto &idx_map = shard_tensor_index.at(utf8(shard));
+            auto ti_it = idx_map.find(hf);
+            if (ti_it == idx_map.end())
                 throw std::runtime_error("Missing tensor '" + hf + "' in Safetensors shard");
-            if (ti->shape.size() > GGML_MAX_DIMS)
+            const auto &ti = header.tensors[ti_it->second];
+
+            if (ti.shape.size() > GGML_MAX_DIMS)
                 throw std::runtime_error("Tensor '" + hf + "' exceeds GGML_MAX_DIMS");
-            for (const auto dimension : ti->shape) {
+            for (const auto dimension : ti.shape) {
                 if (dimension == 0 || dimension > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
                     throw std::runtime_error("Tensor '" + hf + "' has an unsupported dimension");
             }
-            std::vector<float> src = read_float_tensor(*ti, shard);
-
-            bool one_dim = ti->shape.size() <= 1;
-            ggml_type type = GGML_TYPE_F32;
-            std::vector<uint8_t> bytes;
-            if (one_dim) {
-                type = GGML_TYPE_F32;
-                bytes.resize(src.size() * sizeof(float));
-                memcpy(bytes.data(), src.data(), bytes.size());
-            } else if (opt.output_type == ConverterOutputType::F32) {
-                type = GGML_TYPE_F32;
-                bytes.resize(src.size() * sizeof(float));
-                memcpy(bytes.data(), src.data(), bytes.size());
-            } else if (opt.output_type == ConverterOutputType::F16 || !quantized_name(*mapped)) {
-                type = GGML_TYPE_F16;
-                bytes.resize(src.size() * sizeof(ggml_fp16_t));
-                ggml_fp32_to_fp16_row(src.data(), reinterpret_cast<ggml_fp16_t *>(bytes.data()),
-                                      static_cast<int64_t>(src.size()));
-            } else {
-                type = opt.output_type == ConverterOutputType::Q8_0 ? GGML_TYPE_Q8_0 : GGML_TYPE_Q4_1;
-                const auto row_width = ti->shape.back();
-                const std::vector<uint64_t> leading_shape(ti->shape.begin(), ti->shape.end() - 1);
-                const auto row_count = elements(leading_shape);
-                const auto block_size = ggml_blck_size(type);
-                bool quantized = false;
-                if (block_size > 0 && row_width % static_cast<uint64_t>(block_size) == 0 &&
-                    row_width <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) &&
-                    row_count <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-                    const size_t row_size = ggml_row_size(type, static_cast<int64_t>(row_width));
-                    if (row_count == 0 || row_size <= std::numeric_limits<size_t>::max() / row_count) {
-                        bytes.resize(row_size * static_cast<size_t>(row_count));
-                        const size_t used =
-                            ggml_quantize_chunk(type, src.data(), bytes.data(), 0, static_cast<int64_t>(row_count),
-                                                static_cast<int64_t>(row_width), nullptr);
-                        quantized = used == bytes.size();
-                    }
-                }
-                if (!quantized) {
-                    type = GGML_TYPE_F16;
-                    bytes.resize(src.size() * sizeof(ggml_fp16_t));
-                    ggml_fp32_to_fp16_row(src.data(), reinterpret_cast<ggml_fp16_t *>(bytes.data()),
-                                          static_cast<int64_t>(src.size()));
-                }
+            if (ti.dtype != "F32" && ti.dtype != "F16" && ti.dtype != "BF16") {
+                throw std::runtime_error("Unsupported tensor dtype '" + ti.dtype + "' for '" + hf +
+                                         "' (supported source dtypes: F32, F16, BF16)");
             }
 
-            int64_t ne[GGML_MAX_DIMS] = {1, 1, 1, 1};
-            int ndims = static_cast<int>(std::max<size_t>(1, ti->shape.size()));
-            for (int i = 0; i < ndims; ++i)
-                ne[i] = static_cast<int64_t>(ti->shape[ti->shape.size() - 1 - static_cast<size_t>(i)]);
-            ggml_tensor *tensor = ggml_new_tensor(ctx, type, ndims, ne);
+            // Validate expected byte count upfront before writing anything
+            const uint64_t elem_count = elements(ti.shape);
+            const uint64_t elem_bytes = (ti.dtype == "F32") ? 4ull : 2ull;
+            if (elem_count > UINT64_MAX / elem_bytes)
+                throw std::runtime_error("Tensor byte count overflows for '" + hf + "'");
+            if (ti.data_end - ti.data_begin != elem_count * elem_bytes)
+                throw std::runtime_error("Invalid " + ti.dtype + " tensor byte count for '" + hf + "'");
+
+            PlannedTensor pt;
+            pt.hf_name = hf;
+            pt.ggml_name = *mapped;
+            pt.shard_path = shard;
+            pt.info = ti;
+            pt.shard_data_offset = header.data_offset;
+            pt.target_type = select_target_type(ti, *mapped, opt.output_type, pt.row_count, pt.row_width);
+            pt.ndims = static_cast<int>(std::max<size_t>(1, ti.shape.size()));
+            for (int i = 0; i < pt.ndims; ++i)
+                pt.ne[i] = static_cast<int64_t>(ti.shape[ti.shape.size() - 1 - static_cast<size_t>(i)]);
+
+            ggml_tensor *tensor = ggml_new_tensor(ctx, pt.target_type, pt.ndims, pt.ne);
             if (!tensor)
                 throw std::runtime_error("Failed to create tensor '" + *mapped + "'");
             ggml_set_name(tensor, mapped->c_str());
             gguf_add_tensor(g, tensor);
-            gguf_set_tensor_data(g, mapped->c_str(), bytes.data());
-            data_buffers.emplace_back(std::make_shared<std::vector<uint8_t>>(std::move(bytes)));
+            planned.push_back(std::move(pt));
             ++result.converted_tensor_count;
         }
 
@@ -629,6 +835,7 @@ ConversionResult convert_impl(const std::filesystem::path &input, const std::fil
                     throw std::runtime_error("Missing required tensor '" + n + "' for model configuration");
         }
 
+        // Pass 2: Stream metadata + converted tensor payloads one-by-one into atomic temp file
         std::filesystem::create_directories(output_path.parent_path());
         static std::atomic<uint64_t> temporary_sequence{0};
         const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -637,8 +844,7 @@ ConversionResult convert_impl(const std::filesystem::path &input, const std::fil
                 std::to_string(temporary_sequence.fetch_add(1, std::memory_order_relaxed));
         std::error_code ec;
         try {
-            if (!write_gguf_file(g, temp))
-                throw std::runtime_error("Failed to write GGUF output '" + utf8(temp) + "'");
+            write_gguf_streaming(g, planned, temp, opt);
             std::filesystem::rename(temp, output_path, ec);
 #ifdef _WIN32
             if (ec && opt.overwrite) {

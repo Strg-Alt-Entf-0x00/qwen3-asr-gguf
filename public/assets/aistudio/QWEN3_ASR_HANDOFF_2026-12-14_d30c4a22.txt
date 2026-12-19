@@ -1,0 +1,168 @@
+QWEN3-ASR-GGUF - HANDOFF FOR NEXT SESSION
+Prepared: 2026-12-14
+Workspace: D:\github-repositorys\CPP\qwen3-asr-gguf
+
+PURPOSE
+=======
+Continue work on the standalone Qwen3-ASR/ForcedAligner project from the
+current committed native-converter milestone. First validate and harden this
+project; integrate it into SinfonAI only after its standalone gates pass.
+This document is private working context, not public project documentation.
+
+CURRENT REPOSITORY STATE
+========================
+- Branch: main
+- HEAD and origin/main at handoff: 2be1816
+- Commit: "Add native Safetensors-to-GGUF conversion"
+- Worktree was clean when checked on 2026-12-14.
+- Do not assume the worktree remains clean in the next session. Re-check
+  status and recent commits before editing or building.
+- No additional changes, commits, pushes, or SinfonAI edits were made while
+  preparing this handoff.
+
+WHAT THE LAST COMMIT ADDED
+==========================
+- Public C++ conversion API:
+  include/qwen3_asr/converter.h
+- Native model conversion implementation:
+  src/converter/model_converter.cpp
+- Native conversion CLI:
+  tools/qwen3_asr_convert.cpp
+- Converter tests:
+  tests/converter_test.cpp
+- CMake integration for converter, CLI, and test targets.
+- Package-consumer coverage was extended.
+- The archived Safetensors reader/index utilities were restored at their
+  original src/converter paths before this commit.
+
+The native converter accepts original Safetensors model directories,
+including indexed/sharded checkpoints, and writes GGUF without requiring
+Python. Supported output tensor types are F32, F16, Q8_0, and Q4_1.
+It handles Qwen3-ASR 0.6B, Qwen3-ASR 1.7B, and Qwen3-ForcedAligner 0.6B.
+It does NOT deserialize PyTorch .bin, .pt, or .pth checkpoints.
+
+Python download/conversion tooling remains in the project for compatibility
+and development. The intended app architecture is:
+- SinfonAI owns the official-source model catalog, download, progress,
+  cancellation, storage, and install/update workflow.
+- This Qwen component owns Qwen-specific native Safetensors-to-GGUF
+  conversion and inference.
+- Do not use third-party pre-converted GGUF repositories as the production
+  model source.
+
+BUILD/TEST EVIDENCE AND LIMITS
+==============================
+- The most recent recorded configure/build logs are:
+  .logs/2026-12-13_19-34-33_configure_CPU.log
+  .logs/2026-12-13_19-34-33_build-qwen3_asr_convert_CPU.log
+- Those logs show CPU configuration and successful compilation of
+  qwen3_asr_convert.exe, including model_converter.cpp.
+- They do not show CTest running after the native converter was added.
+- CMake now defines qwen3_asr_api_test, qwen3_asr_safetensors_test, and
+  qwen3_asr_converter_test. Build and run all of them on the committed state.
+- Earlier CPU/CUDA/Vulkan builds and package-consumer checks predate the
+  native converter change; they are not final validation of this commit.
+- The README reports Q8_0 conversion smoke tests for all three models and
+  CUDA inference/alignment checks on an RTX 3060. Treat these as existing
+  project-reported evidence, not as a substitute for re-running and recording
+  the current committed converter and runtime together.
+- README reports WER 1/17 on one official LibriSpeech dummy clip for ASR 0.6B
+  and 1.7B using Q8_0/Q4_1, and 17 in-range aligner spans. This is a narrow
+  smoke test, not a representative quality benchmark.
+- Original checkpoints and multiple GGUF variants are already present under
+  the ignored local model directory. Inspect before downloading anything;
+  do not overwrite or delete valuable model outputs. Use new, clearly named
+  output files for repeat conversion checks unless replacement is explicitly
+  intended.
+- Local smoke audio/dataset assets exist under the ignored data directory.
+  Their presence alone does not establish that current-commit results have
+  been reproduced.
+
+NEXT WORK - PRIORITIZED
+=======================
+1. Reconfirm clean/current Git state and inspect the latest commit. Preserve
+   any new user or other-agent work.
+2. Run a full Release CPU configure/build and CTest on the current commit.
+   Record exact outcomes. Fix only failures introduced by or tightly coupled
+   to this milestone.
+3. Exercise the installed package and external find_package consumer with the
+   converter API/header available, in addition to the CLI.
+4. Validate native conversion against the locally available official
+   checkpoints:
+   - Qwen3-ASR 0.6B single Safetensors file;
+   - Qwen3-ASR 1.7B indexed, two-shard checkpoint;
+   - Qwen3-ForcedAligner 0.6B.
+   Check exact tensor coverage/mapping, metadata/tokenizer, output GGUF
+   validation, load in the runtime, and inference/alignment. Test each
+   supported output type where feasible; report model, precision, hashes,
+   commands, and failures. Avoid claiming all types are quality-equivalent.
+5. Review converter hardening and resource behavior. Current implementation
+   retains converted tensor buffers until GGUF writing; measure peak RAM on
+   full models and compare with practical user hardware. Determine whether
+   streaming/temp-file design is required. Review overflow/path handling,
+   strict tensor coverage, tokenizer metadata, output protection, temporary
+   file cleanup, and failure behavior.
+6. Assess production usability of conversion API/CLI: progress reporting,
+   cancellation, error detail, and safe integration into an app UI. Do not
+   add API complexity without a demonstrated requirement, but conversion of
+   multi-gigabyte weights must not leave the host app unresponsive.
+7. Update public README and CHANGELOG only after verified behavior. The
+   current README documents native conversion, but CHANGELOG still describes
+   Python conversion as the checkpoint-to-GGUF path. Keep private plans,
+   data, raw benchmarks, and dot-prefixed working-directory references out of
+   public files.
+8. Reconcile older private design/handoff notes with the new architecture.
+   Some older notes describe third-party GGUF downloads and no native
+   converter; they are superseded by the owner's decision to convert official
+   source Safetensors locally. Keep this reconciliation private.
+9. After standalone gates pass, inspect the current SinfonAI state afresh and
+   implement the adapter/integration there. SinfonAI's voice boundary is
+   src/voice/voice_asr_backend.h and expects frame streaming/partial
+   transcripts; this Qwen public API currently exposes whole-span transcribe
+   and align calls. Resolve the intended live partial-transcript behavior
+   explicitly rather than pretending whole-utterance inference is streaming.
+10. In SinfonAI, orchestrate official pinned source downloads and conversion
+    with progress/cancel/errors; never mark Qwen install ready until
+    source-download -> validation -> native conversion -> GGUF load ->
+    real-inference succeeds. Validate CPU and supported GPU packaging.
+
+BENCHMARK AND RELEASE EXPECTATIONS
+==================================
+- Use the private quality charter and design document as references, but
+  first reconcile stale statements with commit 2be1816.
+- Keep original Python and independent C++ implementations as private
+  comparators when useful; product build/runtime/conversion must not require
+  Python.
+- Establish reproducible, apples-to-apples F16 baselines before making
+  quantization or performance claims. Measure WER/CER, language correctness,
+  latency/RTF, memory, failures, and repeated-run variance. Evaluate
+  ForcedAligner separately with valid references and timestamp error metrics.
+- Keep timestamped raw results local and ignored. Report measured limitations
+  honestly; do not claim superiority without controlled evidence.
+- Review project license and third-party/model licenses as separate items.
+- Final release gates include clean builds, tests, package consumer, current
+  model conversion and inference for every claimed target/precision, CI,
+  license/dependency/source-revision audit, formatting/diff review, and a
+  staged-file/public-content audit.
+- Do not commit, push, publish, or rewrite remote history without the user's
+  explicit approval. The user intends to perform an independent AI review.
+
+IMPORTANT PROJECT FILES
+=======================
+- CMakeLists.txt
+- README.md
+- CHANGELOG.md
+- include/qwen3_asr/qwen3_asr.h
+- include/qwen3_asr/converter.h
+- src/converter/model_converter.cpp
+- src/converter/safetensors_file.cpp
+- src/converter/safetensors_index.cpp
+- tools/qwen3_asr_convert.cpp
+- tests/converter_test.cpp
+- tests/package_consumer/
+- .docs/QWEN3_ASR_DESIGN.md
+- .docs/QWEN3_ASR_QUALITY_BENCHMARK_CHARTER.md
+
+Private local-only materials include reference source, models, corpora,
+measurements, logs, and planning documents. Check root .gitignore and inspect
+staged paths explicitly before any Git operation.

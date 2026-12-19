@@ -4,15 +4,28 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <string>
 
 namespace qwen3_asr {
 
 enum class ConverterOutputType : std::uint8_t { F32, F16, Q8_0, Q4_1 };
 
+struct ConverterProgress {
+    std::uint64_t completed_tensors = 0;
+    std::uint64_t total_tensors = 0;
+    std::string current_tensor_name;
+};
+
+using ConverterProgressCallback = std::function<void(const ConverterProgress &)>;
+using ConverterCancelCallback = std::function<bool()>;
+
 struct ConverterOptions {
     ConverterOutputType output_type = ConverterOutputType::F16;
     bool strict_missing_tensors = true;
     bool overwrite = false;
+    ConverterProgressCallback progress_callback;
+    ConverterCancelCallback should_cancel;
 };
 
 struct ConversionResult {
