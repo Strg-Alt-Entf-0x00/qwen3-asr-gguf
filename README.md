@@ -227,6 +227,20 @@ Qwen's official repository currently documents Python inference; the pinned
 [`qwen3-asr.cpp`](https://github.com/predict-woo/qwen3-asr.cpp) project is a
 third-party C++ implementation, not an official Qwen release.
 
+Prepare the optional official Python environment and LibriSpeech test-clean
+corpus explicitly:
+
+```powershell
+.\benchmarks\setup_reference_python.ps1
+python .\benchmarks\prepare_librispeech_test_clean.py
+```
+
+The corpus is downloaded from OpenSLR, checked against its published MD5, and
+converted to mono 16 kHz PCM16 WAV under
+`.builds/benchmark-data/librispeech/test-clean-wav/`. Pass `--data-root` to the
+preparation script to use a different local data directory. LibriSpeech is
+licensed under CC BY 4.0; downloaded data stays in ignored build data and is
+not included in source or release packages.
 
 ### Build and run the native benchmark
 
@@ -262,6 +276,55 @@ time, audio-load time, and per-stage inference timings. Failed samples are
 recorded and cause a non-zero exit status. Model-load and warm-up times are
 reported separately. The benchmark target is not installed or included in
 release packages.
+
+### Compare against the official Python implementation
+
+To compare the native engine with the pinned official Python implementation,
+use the same 0.6B checkpoint and corpus for both. First run a small pilot with
+fresh output paths; remove `--limit 20` for the full corpus. The Python model
+path must point to the official Safetensors checkpoint, and the native model
+path to a GGUF converted from that same checkpoint.
+
+```powershell
+$results = ".builds\benchmark-results\librispeech-test-clean"
+New-Item -ItemType Directory -Force $results | Out-Null
+$nativeOutput = "$results\native-cuda-pilot.jsonl"
+$officialOutput = "$results\official-python-pilot.jsonl"
+
+.\build.ps1 -Backend CUDA -CudaArchitectures 86 -Benchmarks `
+  -Target benchmark_qwen3_asr -RunTarget `
+  -TargetArguments @(
+    "--model", ".models\gguf\qwen3-asr-0.6b-f16.gguf",
+    "--corpus", ".builds\benchmark-data\librispeech\test-clean-wav",
+    "--output", $nativeOutput,
+    "--language-config", "en_us",
+    "--language", "English",
+    "--threads", "4",
+    "--warmups", "2",
+    "--limit", "20"
+  )
+
+& .\.builds\benchmark-deps\official-python\Scripts\python.exe `
+  .\benchmarks\benchmark_qwen3_asr_official.py `
+  --reference-source .\.builds\benchmark-deps\references\qwen3-asr-official `
+  --model .models\py\Qwen3-ASR-0.6B `
+  --corpus .builds\benchmark-data\librispeech\test-clean-wav `
+  --output $officialOutput `
+  --language-config en_us --language English `
+  --threads 4 --warmups 2 --limit 20
+
+python .\benchmarks\summarize_benchmark.py `
+  --run "native-cuda=$nativeOutput" `
+  --run "official-python=$officialOutput" `
+  --output "$results\pilot-summary.json"
+```
+
+The summary checks that all runs contain the same sample IDs and references,
+then reports WER, latency percentiles, aggregate real-time factor, stage
+averages where available, and failures. It uses only the Python standard
+library. Run each engine again with a new output filename and without
+`--limit` for a full-corpus comparison; benchmark outputs and downloaded data
+remain under ignored `.builds/`.
 
 
 ## C++ API
