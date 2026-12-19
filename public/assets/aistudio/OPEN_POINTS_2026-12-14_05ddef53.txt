@@ -1,9 +1,0 @@
-QWEN3-ASR OPEN POINTS
-Status: 2026-12-14
-
-- Expand the real-audio set across languages, accents, durations, and
-  F16/F32 output profiles. Keep measured WER, CER, alignment, latency, and
-  failure data reproducible.
-- Keep profile exceptions aligned with the Python converter and runtime.
-  Consider new quantization types only after end-to-end tests.
-
