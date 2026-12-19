@@ -209,6 +209,24 @@ The optional native benchmark is kept separate from normal builds and release
 packages. It accepts a model file, a corpus directory, and a new JSONL output
 path as explicit arguments; it does not download models or datasets.
 
+### Reference sources and corpus
+
+Pinned reference implementations are fetched only when explicitly requested:
+
+```powershell
+.\benchmarks\fetch_reference_sources.ps1
+```
+
+The script checks out the exact revisions listed in
+[`benchmarks/reference-sources.json`](benchmarks/reference-sources.json) under
+`.builds/benchmark-deps/references/`. Normal configure, build, and package
+commands do not access the network. The official Qwen Python implementation is
+the independent reference. The pinned C++ source is retained for provenance,
+but is not an independent baseline because this runtime derives from it.
+Qwen's official repository currently documents Python inference; the pinned
+[`qwen3-asr.cpp`](https://github.com/predict-woo/qwen3-asr.cpp) project is a
+third-party C++ implementation, not an official Qwen release.
+
 Build the benchmark and run the offline tests:
 
 ```powershell
