@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "name": "qwen3-asr-official",
+      "directory": "qwen3-asr-official",
+      "repository": "https://github.com/QwenLM/Qwen3-ASR.git",
+      "branch": "main",
+      "commit": "7c6daf77a2421100f5fb066495372c00129d39ff",
+      "license": "Apache-2.0",
+      "purpose": "Official Python ASR reference"
+    },
+    {
+      "name": "qwen3-asr-cpp",
+      "directory": "qwen3-asr-cpp",
+      "repository": "https://github.com/predict-woo/qwen3-asr.cpp.git",
+      "branch": "main",
+      "commit": "6dcc586e5073fd6e85ee5728e75f0903d6c70c6c",
+      "license": "MIT",
+      "submodules": true,
+      "purpose": "Pinned upstream native source for provenance; not an independent baseline"
+    }
+  ]
+}

@@ -8,6 +8,11 @@
   package consumer, and made the model-backed Japanese golden test opt-in.
 - Fixed Windows package installation to resolve GGML runtime dependencies
   from the build output directories.
+- Added an opt-in fetcher for pinned official Python and native C++ benchmark
+  references; normal builds remain offline.
+- Added an official Python reference runner, verified LibriSpeech test-clean
+  preparation, and a standard-library summary tool for comparable WER and
+  performance metrics.
 - Added the native Qwen3-ASR and ForcedAligner GGUF runtime on pinned GGML
   v1.3.0 (`1b7fc2e968acd728a254926a97e673ce375e0942`), including its upstream
   CPU, scheduler, and backend improvements.
