@@ -534,7 +534,8 @@ runtime failures. A separate balanced 900-sample pilot (100 samples per
 language, identical IDs and references) compared native 0.6B, official Python
 0.6B, and native 1.7B. Macro WER averages the seven whitespace-delimited
 languages; macro CER averages the nine language CERs. These are single local
-runs, not repeated measurements or claims about other hardware.
+runs, not claims about other hardware. The F16 and Q8_0 configurations below
+also have three-run repeatability results in the following table.
 
 | Engine / model | Samples | Macro WER | Macro CER | Mean latency | p95 latency |
 |---|---:|---:|---:|---:|---:|
@@ -562,6 +563,33 @@ sequences, while Q4_1 generated different sequences that also decode to
 replacement characters with the official Transformers tokenizer. This points
 to quantized-model output quality rather than a JSON serialization issue;
 Q4_1 remains a lower-quality tradeoff, not a recommended default.
+
+#### Repeated native CUDA runs
+
+The native F16 and Q8_0 configurations were each run three times sequentially
+on the same balanced 900-sample corpus. Every run completed all 900 samples with
+no runtime failures or invalid UTF-8 hypotheses, and the per-configuration
+WER/CER scores were identical across runs. Mean latency is the mean of the
+three run-level means; `±` is the sample standard deviation across those means.
+The range and p95 columns are also based on run-level measurements. Decode is
+the mean `text_decode_ms` stage time across all three runs.
+
+| Model | Macro WER | Macro CER | Mean latency ± SD | Run mean range | Mean p95 | Mean text decode |
+|---|---:|---:|---:|---:|---:|---:|
+| Native CUDA, 0.6B F16 | 11.53% | 5.56% | 370.9 ± 2.4 ms | 369.0–373.6 ms | 838.4 ms | 349.8 ms |
+| Native CUDA, 0.6B Q8_0 | 11.60% | 5.64% | 319.9 ± 18.7 ms | 309.0–341.5 ms | 716.8 ms | 294.3 ms |
+| Native CUDA, 1.7B F16 | 7.80% | 3.85% | 678.7 ± 17.0 ms | 663.8–697.2 ms | 1,530.7 ms | 654.1 ms |
+| Native CUDA, 1.7B Q8_0 | 7.88% | 3.87% | 505.6 ± 6.9 ms | 497.7–509.9 ms | 1,112.9 ms | 478.5 ms |
+
+On this fixed pilot, Q8_0 reduced mean latency by about 14% for 0.6B and 25%
+for 1.7B, with small changes to the aggregate quality scores. The 0.6B Q8_0
+latency varied more than the other configurations; its first run was slower
+than the two repeats, so the spread is shown rather than hidden by selecting
+the faster runs. These are repeated benchmark observations, not a controlled
+cold-start protocol or confidence intervals; runs use separate processes, and
+host-cache state was not controlled. Model-load and first-sample observations
+are reported separately above. Per-run records and generated summaries remain
+local and are not included in the repository.
 
 ### CPU fallback thread scaling
 

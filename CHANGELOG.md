@@ -28,6 +28,8 @@
   implementation through its API, keeping model loading outside sample timing.
 - Added audio-load, mel, encoder, decoder, and generated-token timing details
   to native benchmark results and summaries.
+- Repeated the native F16 and Q8_0 FLEURS pilots three times per configuration
+  and documented run-to-run latency spread and quality consistency.
 - Fixed Windows drive-letter case differences from triggering unnecessary
   CMake build-directory recreation.
 - Added the native Qwen3-ASR and ForcedAligner GGUF runtime on pinned GGML
