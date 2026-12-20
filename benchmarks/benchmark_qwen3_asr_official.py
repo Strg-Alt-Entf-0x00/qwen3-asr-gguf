@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import logging
 import platform
 import subprocess
 import sys
@@ -21,6 +22,32 @@ REQUIRED_COLUMNS = {
     "audio",
     "text",
 }
+
+class _RepeatedGenerationWarningFilter(logging.Filter):
+    def __init__(self) -> None:
+        super().__init__()
+        self._seen: set[tuple[str, str]] = set()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        prefixes = {
+            "transformers.generation.configuration_utils": (
+                "The following generation flags are not valid and may be ignored:"
+            ),
+            "transformers.generation.utils": (
+                "Setting `pad_token_id` to `eos_token_id`:"
+            ),
+        }
+        prefix = prefixes.get(record.name)
+        if prefix is None or record.levelno < logging.WARNING:
+            return True
+        message = record.getMessage()
+        if not message.startswith(prefix):
+            return True
+        key = (record.name, message)
+        if key in self._seen:
+            return False
+        self._seen.add(key)
+        return True
 
 
 def parse_args() -> argparse.Namespace:
@@ -219,6 +246,12 @@ def main() -> int:
         except RuntimeError as error:
             raise ValueError(f"Invalid CUDA device: {args.device}") from error
 
+    warning_filter = _RepeatedGenerationWarningFilter()
+    for logger_name in (
+        "transformers.generation.configuration_utils",
+        "transformers.generation.utils",
+    ):
+        logging.getLogger(logger_name).addFilter(warning_filter)
     torch.set_num_threads(args.threads)
     torch.set_num_interop_threads(1)
     samples = read_samples(corpus_path, args.language_config)

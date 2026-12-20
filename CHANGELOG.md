@@ -21,6 +21,8 @@
 - Added an official Python reference runner, verified LibriSpeech test-clean
   preparation, and a standard-library summary tool for comparable WER and
   performance metrics.
+- Suppressed repetitive Transformers warnings inside the official benchmark
+  runner so per-sample timings are not dominated by console logging.
 - Added an opt-in runner for measuring the pinned third-party C++ upstream
   implementation through its API, keeping model loading outside sample timing.
 - Added audio-load, mel, encoder, decoder, and generated-token timing details
