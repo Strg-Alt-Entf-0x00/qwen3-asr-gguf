@@ -5,6 +5,9 @@ param(
     [string]$CorpusPath,
     [Parameter(Mandatory = $true)]
     [string]$OutputPath,
+    [ValidateNotNullOrEmpty()]
+    [string]$LanguageConfig = "en_us",
+    [switch]$AllLanguageConfigs,
     [ValidateSet("CPU", "CUDA", "VULKAN")]
     [string]$Backend = "CUDA",
     [ValidateRange(1, 1024)]
@@ -110,9 +113,16 @@ if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
 $runArguments = @(
     "--model", $model,
     "--corpus", $corpus,
-    "--output", $output,
-    "--language-config", "en_us",
-    "--language", "English",
+    "--output", $output
+)
+if ($AllLanguageConfigs) {
+    $runArguments += "--all-language-configs"
+} else {
+    $runArguments += @(
+        "--language-config", $LanguageConfig
+    )
+}
+$runArguments += @(
     "--threads", "$Threads",
     "--warmups", "$Warmups"
 )

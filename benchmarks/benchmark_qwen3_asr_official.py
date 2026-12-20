@@ -29,8 +29,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--language-config", required=True)
-    parser.add_argument("--language", required=True)
+    parser.add_argument("--language-config", default="")
+    parser.add_argument("--language", default="")
+    parser.add_argument("--language-from-manifest", action="store_true")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument(
         "--dtype",
@@ -45,6 +46,13 @@ def parse_args() -> argparse.Namespace:
 
     if args.threads < 1:
         parser.error("--threads must be a positive integer")
+    if not args.language_from_manifest and (
+        not args.language_config or not args.language
+    ):
+        parser.error(
+            "--language-config and --language are required unless "
+            "--language-from-manifest is set"
+        )
     if args.limit < 0:
         parser.error("--limit must be zero or a positive integer")
     if args.warmups < 0:
@@ -65,7 +73,7 @@ def read_samples(corpus: Path, language_config: str) -> list[dict[str, str]]:
         seen_ids: set[str] = set()
         corpus_root = corpus.resolve()
         for row in reader:
-            if row["language_config"] != language_config:
+            if language_config and row["language_config"] != language_config:
                 continue
             sentence_id = row["sentence_id"]
             if not sentence_id or sentence_id in seen_ids:
@@ -236,13 +244,16 @@ def main() -> int:
     model_load_ms = (time.perf_counter() - load_start) * 1000.0
 
     warmup_ms = 0.0
+    warmup_language = (
+        samples[0]["language"] if args.language_from_manifest else args.language
+    )
     for _ in range(args.warmups):
         synchronize(torch, args.device)
         warmup_start = time.perf_counter()
         waveform, _ = load_audio(samples[0]["audio"], soundfile, numpy)
         recognizer.transcribe(
             audio=(waveform, 16000),
-            language=args.language,
+            language=warmup_language,
             return_time_stamps=False,
         )
         synchronize(torch, args.device)
@@ -264,7 +275,11 @@ def main() -> int:
                 inference_start = time.perf_counter()
                 results = recognizer.transcribe(
                     audio=(waveform, 16000),
-                    language=args.language,
+                    language=(
+                        sample["language"]
+                        if args.language_from_manifest
+                        else args.language
+                    ),
                     return_time_stamps=False,
                 )
                 synchronize(torch, args.device)
@@ -282,7 +297,11 @@ def main() -> int:
                     "model": model_path.name,
                     "language_config": sample["language_config"],
                     "language": sample["language"],
-                    "prompt_language": args.language,
+                    "prompt_language": (
+                        sample["language"]
+                        if args.language_from_manifest
+                        else args.language
+                    ),
                     "sentence_id": sample["sentence_id"],
                     "reference": sample["reference"],
                     "hypothesis": result.text,

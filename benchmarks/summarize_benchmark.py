@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import Any
 
 
+NO_SPACE_LANGUAGE_CONFIGS = {"cmn_hans_cn", "ja_jp", "yue_hant_hk"}
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -37,35 +40,53 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def normalize_words(text: str) -> list[str]:
+def normalize_text(text: str) -> str:
     normalized = unicodedata.normalize("NFKC", text).casefold()
-    without_punctuation = "".join(
+    return "".join(
         character
         for character in normalized
         if not unicodedata.category(character).startswith("P")
     )
-    return without_punctuation.split()
 
 
-def word_errors(reference: str, hypothesis: str) -> tuple[int, int]:
-    reference_words = normalize_words(reference)
-    hypothesis_words = normalize_words(hypothesis)
-    previous = list(range(len(hypothesis_words) + 1))
-    for reference_index, reference_word in enumerate(reference_words, start=1):
+def edit_distance(reference: list[str], hypothesis: list[str]) -> int:
+    previous = list(range(len(hypothesis) + 1))
+    for reference_index, reference_unit in enumerate(reference, start=1):
         current = [reference_index]
-        for hypothesis_index, hypothesis_word in enumerate(
-            hypothesis_words, start=1
-        ):
+        for hypothesis_index, hypothesis_unit in enumerate(hypothesis, start=1):
             current.append(
                 min(
                     current[-1] + 1,
                     previous[hypothesis_index] + 1,
                     previous[hypothesis_index - 1]
-                    + (reference_word != hypothesis_word),
+                    + (reference_unit != hypothesis_unit),
                 )
             )
         previous = current
-    return previous[-1], len(reference_words)
+    return previous[-1]
+
+
+def word_errors(reference: str, hypothesis: str) -> tuple[int, int]:
+    reference_words = normalize_text(reference).split()
+    hypothesis_words = normalize_text(hypothesis).split()
+    return edit_distance(reference_words, hypothesis_words), len(reference_words)
+
+
+def character_errors(reference: str, hypothesis: str) -> tuple[int, int]:
+    reference_characters = [
+        character
+        for character in normalize_text(reference)
+        if not character.isspace()
+    ]
+    hypothesis_characters = [
+        character
+        for character in normalize_text(hypothesis)
+        if not character.isspace()
+    ]
+    return (
+        edit_distance(reference_characters, hypothesis_characters),
+        len(reference_characters),
+    )
 
 
 def read_run(path: Path) -> dict[str, dict[str, Any]]:
@@ -124,8 +145,13 @@ def summarize_run(
 
     failures = [record for record in entries.values() if record["status"] != "ok"]
     successful = [record for record in entries.values() if record["status"] == "ok"]
+    invalid_utf8_hypotheses = sum(
+        record.get("hypothesis_utf8_valid") is False for record in successful
+    )
     edits = 0
     reference_words = 0
+    character_edits = 0
+    reference_characters = 0
     latencies: list[float] = []
     total_audio_seconds = 0.0
     total_elapsed_ms = 0.0
@@ -141,6 +167,10 @@ def summarize_run(
     stage_samples: dict[str, list[float]] = {}
     tokens_generated = 0
     has_token_counts = bool(successful) and "tokens_generated" in successful[0]
+    language_entries: dict[str, list[dict[str, Any]]] = {}
+    for record in entries.values():
+        language_config = record.get("language_config") or "unknown"
+        language_entries.setdefault(language_config, []).append(record)
 
     for record in successful:
         for field in stage_fields:
@@ -155,6 +185,12 @@ def summarize_run(
         )
         edits += edit_count
         reference_words += word_count
+        character_edit_count, character_count = character_errors(
+            record["reference"],
+            record["hypothesis"],
+        )
+        character_edits += character_edit_count
+        reference_characters += character_count
         elapsed_ms = float(record["elapsed_ms"])
         audio_seconds = float(record["audio_seconds"])
         if (
@@ -178,8 +214,145 @@ def summarize_run(
         if len(values) != len(successful):
             raise ValueError(f"Run {label!r} has incomplete {field} measurements")
 
+    per_language = []
+    for language_config, records in sorted(language_entries.items()):
+        language_successes = [
+            record for record in records if record["status"] == "ok"
+        ]
+        language_failures = len(records) - len(language_successes)
+        language_invalid_utf8_hypotheses = sum(
+            record.get("hypothesis_utf8_valid") is False
+            for record in language_successes
+        )
+        language_word_edits = 0
+        language_reference_words = 0
+        language_character_edits = 0
+        language_reference_characters = 0
+        language_latencies = []
+        language_elapsed_ms = 0.0
+        language_audio_seconds = 0.0
+        language_stages: dict[str, list[float]] = {}
+        language_name = next(
+            (
+                record.get("language")
+                for record in records
+                if record.get("language")
+            ),
+            None,
+        )
+        for record in language_successes:
+            word_edit_count, word_count = word_errors(
+                record["reference"],
+                record["hypothesis"],
+            )
+            language_word_edits += word_edit_count
+            language_reference_words += word_count
+            character_edit_count, character_count = character_errors(
+                record["reference"],
+                record["hypothesis"],
+            )
+            language_character_edits += character_edit_count
+            language_reference_characters += character_count
+            elapsed_ms = float(record["elapsed_ms"])
+            audio_seconds = float(record["audio_seconds"])
+            language_latencies.append(elapsed_ms)
+            language_elapsed_ms += elapsed_ms
+            language_audio_seconds += audio_seconds
+            for field in stage_fields:
+                if field in record:
+                    language_stages.setdefault(field, []).append(float(record[field]))
+
+        is_no_space_language = language_config in NO_SPACE_LANGUAGE_CONFIGS
+        language_wer = (
+            language_word_edits / language_reference_words
+            if language_reference_words and not is_no_space_language
+            else None
+        )
+        language_cer = (
+            language_character_edits / language_reference_characters
+            if language_reference_characters
+            else None
+        )
+        per_language.append(
+            {
+                "language_config": language_config,
+                "language": language_name,
+                "primary_metric": "cer" if is_no_space_language else "wer",
+                "primary_score": language_cer if is_no_space_language else language_wer,
+                "samples": len(records),
+                "successful_samples": len(language_successes),
+                "failed_samples": language_failures,
+                "hypotheses_with_invalid_utf8": language_invalid_utf8_hypotheses,
+                "word_errors": (
+                    None if is_no_space_language else language_word_edits
+                ),
+                "reference_words": (
+                    None if is_no_space_language else language_reference_words
+                ),
+                "wer": language_wer,
+                "character_errors": language_character_edits,
+                "reference_characters": language_reference_characters,
+                "cer": language_cer,
+                "mean_latency_ms": (
+                    statistics.mean(language_latencies)
+                    if language_latencies
+                    else None
+                ),
+                "median_latency_ms": (
+                    statistics.median(language_latencies)
+                    if language_latencies
+                    else None
+                ),
+                "p95_latency_ms": (
+                    percentile(language_latencies, 0.95)
+                    if language_latencies
+                    else None
+                ),
+                "aggregate_rtf": (
+                    language_elapsed_ms / (language_audio_seconds * 1000.0)
+                    if language_audio_seconds
+                    else None
+                ),
+                "stage_timings_ms": {
+                    field: {
+                        "mean": statistics.mean(values),
+                        "median": statistics.median(values),
+                        "p95": percentile(values, 0.95),
+                    }
+                    for field, values in language_stages.items()
+                },
+            }
+        )
+
+    contains_no_space_language = any(
+        language_config in NO_SPACE_LANGUAGE_CONFIGS
+        for language_config in language_entries
+    )
+    meaningful_language_wers = [
+        metric["wer"]
+        for metric in per_language
+        if metric["wer"] is not None
+    ]
+    language_cers = [
+        metric["cer"]
+        for metric in per_language
+        if metric["cer"] is not None
+    ]
+    primary_metric = (
+        per_language[0]["primary_metric"]
+        if len(per_language) == 1
+        else "per_language"
+    )
+    primary_score = (
+        per_language[0]["primary_score"]
+        if len(per_language) == 1
+        else None
+    )
+
     return {
         "label": label,
+        "primary_metric": primary_metric,
+        "primary_score": primary_score,
         "engine": successful[0].get("engine") if successful else None,
         "benchmark_version": (
             successful[0].get("benchmark_version") if successful else None
@@ -187,9 +360,28 @@ def summarize_run(
         "samples": len(entries),
         "successful_samples": len(successful),
         "failed_samples": len(failures),
-        "word_errors": edits,
-        "reference_words": reference_words,
-        "wer": edits / reference_words if reference_words else None,
+        "hypotheses_with_invalid_utf8": invalid_utf8_hypotheses,
+        "word_errors": None if contains_no_space_language else edits,
+        "reference_words": None if contains_no_space_language else reference_words,
+        "wer": (
+            edits / reference_words
+            if reference_words and not contains_no_space_language
+            else None
+        ),
+        "macro_wer_space_delimited_languages": (
+            statistics.mean(meaningful_language_wers)
+            if meaningful_language_wers
+            else None
+        ),
+        "character_errors": character_edits,
+        "reference_characters": reference_characters,
+        "cer": (
+            character_edits / reference_characters
+            if reference_characters
+            else None
+        ),
+        "macro_cer": statistics.mean(language_cers) if language_cers else None,
+        "language_metrics": per_language,
         "mean_latency_ms": statistics.mean(latencies) if latencies else None,
         "median_latency_ms": statistics.median(latencies) if latencies else None,
         "p95_latency_ms": percentile(latencies, 0.95) if latencies else None,
@@ -263,7 +455,14 @@ def main() -> int:
         for label, _, entries in loaded_runs
     ]
     report = {
-        "metric": "word error rate after NFKC, case-folding, and punctuation removal",
+        "metric": (
+            "WER for whitespace-delimited languages and CER for Chinese and "
+            "Japanese; both normalized with NFKC and case-folding"
+        ),
+        "normalization": (
+            "NFKC and case-folding; punctuation removed for WER; punctuation and "
+            "whitespace removed for CER"
+        ),
         "runs": [
             {"label": label, "results": str(path.resolve()), **summary}
             for (label, path, _), summary in zip(loaded_runs, summaries)
@@ -274,7 +473,10 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    print("label | backend/device | WER | mean ms | p95 ms | aggregate RTF | failures")
+    print(
+        "label | backend/device | primary metric | WER | CER | mean ms | "
+        "p95 ms | aggregate RTF | failures | invalid UTF-8"
+    )
     for summary in summaries:
         device = summary["backend"] or summary["device"] or "unknown"
         wer = "n/a" if summary["wer"] is None else f"{summary['wer']:.4f}"
@@ -293,10 +495,31 @@ def main() -> int:
             if summary["aggregate_rtf"] is None
             else f"{summary['aggregate_rtf']:.4f}"
         )
+        cer = "n/a" if summary["cer"] is None else f"{summary['cer']:.4f}"
         print(
-            f"{summary['label']} | {device} | {wer} | {mean} | {p95} | {rtf} | "
-            f"{summary['failed_samples']}"
+            f"{summary['label']} | {device} | {summary['primary_metric']} | "
+            f"{wer} | {cer} | {mean} | {p95} | {rtf} | "
+            f"{summary['failed_samples']} | "
+            f"{summary['hypotheses_with_invalid_utf8']}"
         )
+        for language_metric in summary["language_metrics"]:
+            language_score = language_metric["primary_score"]
+            formatted_score = (
+                "n/a" if language_score is None else f"{language_score:.4f}"
+            )
+            print(
+                f"  {language_metric['language_config']}: "
+                f"{language_metric['primary_metric']}={formatted_score}; "
+                f"mean={language_metric['mean_latency_ms']:.1f} ms; "
+                f"p95={language_metric['p95_latency_ms']:.1f} ms; "
+                f"failures={language_metric['failed_samples']}; "
+                f"invalid_utf8={language_metric['hypotheses_with_invalid_utf8']}"
+                if language_metric["mean_latency_ms"] is not None
+                else f"  {language_metric['language_config']}: "
+                f"{language_metric['primary_metric']}={formatted_score}; "
+                f"failures={language_metric['failed_samples']}; "
+                f"invalid_utf8={language_metric['hypotheses_with_invalid_utf8']}"
+            )
         if summary["stage_timings_ms"]:
             stage_means = " | ".join(
                 f"{name}={values['mean']:.1f}"

@@ -251,6 +251,28 @@ preparation script to use a different local data directory. LibriSpeech is
 licensed under CC BY 4.0; downloaded data stays in ignored build data and is
 not included in source or release packages.
 
+### Multilingual FLEURS test set
+
+The FLEURS test split provides held-out speech in multiple languages. Prepare
+the selected German, Spanish, Mandarin, Japanese, Arabic, French, Hindi,
+Russian, and Korean configurations with:
+
+```powershell
+& .\.builds\benchmark-deps\official-python\Scripts\python.exe `
+  .\benchmarks\prepare_fleurs.py
+```
+
+The script downloads only those nine test configurations, records each
+Parquet source and SHA-256 in `dataset-info.json`, and writes a shared
+mono 16 kHz PCM16 corpus under `.builds/benchmark-data/fleurs/test-wav/`.
+The manifest is deterministically mixed by sample ID so limited pilot runs
+cover multiple languages rather than only the first language in the list.
+Source audio is decoded as float32 before PCM16 conversion; silent source
+samples are rejected instead of being silently truncated to zero.
+FLEURS is licensed under CC BY 4.0; data and generated WAV files stay in the
+ignored build directory. The preparation step requires `pyarrow` and
+`soundfile` in the benchmark Python environment.
+
 ### Build and run the native benchmark
 
 Build the benchmark and run the offline tests:
@@ -347,11 +369,7 @@ python .\benchmarks\summarize_benchmark.py `
 ```
 
 The summary checks that all runs contain the same sample IDs and references,
-then reports WER, latency percentiles, aggregate real-time factor, stage
-averages where available, and failures. It uses only the Python standard
-library. Run each engine again with a new output filename and without
-`--limit` for a full-corpus comparison; benchmark outputs and downloaded data
-remain under ignored `.builds/`.
+then reports WER, CER, latency percentiles, aggregate real-time factor, stage
 
 ### Third-party C++ upstream baseline
 
@@ -361,6 +379,10 @@ loads the model once, and records the exact C++ and GGML commits. It is an
 upstream baseline, not an independent implementation; its source is part of
 this runtime's provenance. The example uses CUDA architecture 86 for an RTX
 3060; choose the architecture appropriate for the machine running the build.
+The pinned upstream implementation currently ignores its `language` parameter
+when building the recognition prompt, so its runs use automatic language
+detection. Its results are useful as a separate baseline, but are not a
+prompt-matched comparison with this runtime or the official Python runner.
 
 ```powershell
 $results = ".builds\benchmark-results\librispeech-test-clean"
@@ -370,6 +392,7 @@ New-Item -ItemType Directory -Force $results | Out-Null
   -ModelPath ".models\gguf\qwen3-asr-0.6b-f16.gguf" `
   -CorpusPath ".builds\benchmark-data\librispeech\test-clean-wav" `
   -OutputPath "$results\upstream-cpp-0.6b-f16-cuda-full.jsonl" `
+  -LanguageConfig en_us `
   -Backend CUDA -CudaArchitectures 86 -Threads 4 -Warmups 2
 
 python .\benchmarks\summarize_benchmark.py `
@@ -382,6 +405,107 @@ python .\benchmarks\summarize_benchmark.py `
 For an initial check, use a fresh output filename and add `-Limit 20` to the
 runner command. The source checkout is verified against the pinned commit and
 must remain clean; fetch it with `fetch_reference_sources.ps1` if needed.
+
+### Run the multilingual comparison
+
+The native and official Python runners use each sample's manifest language as
+an explicit recognition prompt, so the nine FLEURS configurations run in one
+model process per implementation:
+
+```powershell
+$results = ".builds\benchmark-results\fleurs"
+New-Item -ItemType Directory -Force $results | Out-Null
+$nativeOutput = "$results\native-0.6b-f16-cuda.jsonl"
+$pythonOutput = "$results\official-python-0.6b-f16-cuda.jsonl"
+$corpus = ".builds\benchmark-data\fleurs\test-wav"
+$model = ".models\gguf\qwen3-asr-0.6b-f16.gguf"
+
+& ".builds\CUDA\Release\benchmarks\Release\benchmark_qwen3_asr.exe" `
+  --model $model --corpus $corpus --output $nativeOutput `
+  --language-from-manifest --threads 4 --warmups 2
+
+& ".builds\benchmark-deps\official-python\Scripts\python.exe" `
+  .\benchmarks\benchmark_qwen3_asr_official.py `
+  --reference-source .builds\benchmark-deps\references\qwen3-asr-official `
+  --model .models\py\Qwen3-ASR-0.6B `
+  --corpus $corpus --output $pythonOutput `
+  --language-from-manifest --threads 4 --warmups 2
+
+python .\benchmarks\summarize_benchmark.py `
+  --run "native=$nativeOutput" `
+  --run "official-python=$pythonOutput" `
+  --output "$results\native-vs-official-python-summary.json"
+```
+
+For a separate upstream diagnostic, use `-AllLanguageConfigs` to process the
+same manifest; its pinned API automatically detects the language and cannot
+use the per-sample prompt:
+
+```powershell
+.\benchmarks\run_upstream_cpp_benchmark.ps1 `
+  -ModelPath $model -CorpusPath $corpus `
+  -OutputPath "$results\upstream-cpp-auto-language.jsonl" `
+  -AllLanguageConfigs -Backend CUDA -CudaArchitectures 86 `
+  -Threads 4 -Warmups 2
+```
+
+The native and Python results use the same sample IDs, references, and
+language prompts. The upstream diagnostic uses the same samples and
+references, but automatic language detection; do not treat it as a
+prompt-matched accuracy comparison.
+Native benchmark JSONL replaces malformed hypothesis UTF-8 with U+FFFD and
+records `hypothesis_utf8_valid`; summaries report how many hypotheses required
+that repair.
+
+### Multilingual results on the available RTX 3060
+
+The full native 0.6B F16 CUDA run processed all 6,044 FLEURS samples with no
+runtime failures. A separate balanced 900-sample pilot (100 samples per
+language, identical IDs and references) compared native 0.6B, official Python
+0.6B, and native 1.7B. Macro WER averages the seven whitespace-delimited
+languages; macro CER averages the nine language CERs. These are single local
+runs, not repeated measurements or claims about other hardware.
+
+| Engine / model | Samples | Macro WER | Macro CER | Mean latency | p95 latency |
+|---|---:|---:|---:|---:|---:|
+| Native CUDA, 0.6B F16 (full FLEURS) | 6,044 | 12.12% | 5.68% | 354.5 ms | 722.3 ms |
+| Native CUDA, 0.6B F16 (balanced pilot) | 900 | 11.53% | 5.56% | 373.6 ms | 833.3 ms |
+| Native CUDA, 0.6B Q8_0 | 900 | 11.60% | 5.64% | 341.5 ms | 778.8 ms |
+| Native CUDA, 0.6B Q4_1 | 900 | 15.78% | 7.54% | 301.3 ms | 658.7 ms |
+| Official Python CUDA, 0.6B F16 (same pilot) | 900 | 11.59% | 5.57% | 1,226.2 ms | 2,753.7 ms |
+| Native CUDA, 1.7B F16 (same pilot) | 900 | 7.80% | 3.85% | 675.2 ms | 1,524.9 ms |
+| Native CUDA, 1.7B Q8_0 | 900 | 7.88% | 3.87% | 509.9 ms | 1,113.2 ms |
+| Native CUDA, 1.7B Q4_1 | 900 | 10.09% | 4.75% | 424.2 ms | 921.4 ms |
+| Official Python CUDA, 1.7B F16 (same pilot) | 900 | 7.84% | 3.98% | 1,408.3 ms | 3,295.8 ms |
+| Third-party C++ CUDA, 0.6B F16 (automatic language) | 900 | 13.11% | 6.50% | 410.6 ms | 869.2 ms |
+
+The 0.6B native and Python pilot quality scores are very close on these
+samples; the native run was faster in this measurement. The larger native
+models improved pilot error rates at higher latency, with native and Python
+1.7B scores also close. The upstream C++ baseline also ran all 900 samples,
+but its API automatically detects language; its scores are not prompt-matched.
+Q8_0 retained F16-like pilot quality at lower latency; Q4_1 was faster but
+had noticeably higher error, especially at 0.6B. The 0.6B Q4_1 pilot also
+contained two hypotheses with malformed UTF-8, which the JSONL records flag.
+
+### CPU fallback thread scaling
+
+The native 0.6B F16 CPU build and CUDA build were also run against the same
+90 samples (10 per language) on this Ryzen 7 9800X3D system. All runs completed
+without failures; CPU runs produced the same word-level WER at 1, 4, and 8
+threads. This small pilot is useful for fallback sizing, not a stable
+throughput benchmark.
+
+| Backend | Threads | Mean latency | p95 latency |
+|---|---:|---:|---:|
+| CUDA | 4 | 372.4 ms | 931.6 ms |
+| CPU | 1 | 5,247.8 ms | 9,312.7 ms |
+| CPU | 4 | 2,150.6 ms | 4,204.2 ms |
+| CPU | 8 | 1,596.2 ms | 3,597.0 ms |
+
+Eight CPU threads were about 4.3x slower per sample than CUDA in this run.
+Going from 4 to 8 CPU threads helped, but did not make CPU inference
+competitive with the available GPU.
 
 ### Local benchmark snapshot
 
@@ -412,6 +536,9 @@ C++ run generated 72,245 (131.1 tokens/s). Different output token counts are
 one reason to interpret decode-time comparisons alongside WER and transcripts.
 The official Python runner currently exposes audio-loading and total-inference
 timings only; it does not report internal model stages.
+The pinned upstream runner uses automatic language detection because its API
+ignores the supplied language parameter; its results are therefore not
+prompt-matched with the native and official Python runs.
 In this native run, text decoding accounted for about 93% of internal
 inference time, making it the clearest optimization target; mel generation
 accounted for about 0.6%.

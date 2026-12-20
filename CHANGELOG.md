@@ -2,6 +2,12 @@
 
 ## 0.1.0 - Unreleased
 
+- Added an opt-in FLEURS test-corpus preparer for nine multilingual test
+  configurations, with source hashes, float32-to-PCM16 conversion, and
+  local-only generated audio.
+- Added language-aware WER/CER summaries and per-language latency metrics;
+  Chinese and Japanese use CER as their primary accuracy measure. Malformed
+  hypothesis UTF-8 is repaired and counted in benchmark summaries.
 - Added an optional native benchmark under `benchmarks/`, with explicit model,
   corpus, and output paths; benchmark targets remain outside release packages.
 - Organized offline C++ tests under `tests/unit/`, separated the installed

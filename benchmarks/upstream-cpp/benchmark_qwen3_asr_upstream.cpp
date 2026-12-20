@@ -1,3 +1,4 @@
+#include "../benchmark_json.h"
 #include "qwen3_asr.h"
 
 #include <algorithm>
@@ -18,12 +19,14 @@
 
 namespace {
 
+using qwen3_asr::benchmark::json_escape;
+
 struct Arguments {
     std::filesystem::path model;
     std::filesystem::path corpus;
     std::filesystem::path output;
-    std::string language;
     std::string language_config;
+    bool all_language_configs = false;
     int threads = 1;
     std::size_t limit = 0;
     std::size_t warmups = 1;
@@ -36,31 +39,6 @@ struct Sample {
     std::filesystem::path audio;
     std::string reference;
 };
-
-std::string json_escape(const std::string& value) {
-    static constexpr char hex[] = "0123456789abcdef";
-    std::string escaped;
-    for (const unsigned char character : value) {
-        switch (character) {
-            case '"': escaped += "\\\""; break;
-            case '\\': escaped += "\\\\"; break;
-            case '\b': escaped += "\\b"; break;
-            case '\f': escaped += "\\f"; break;
-            case '\n': escaped += "\\n"; break;
-            case '\r': escaped += "\\r"; break;
-            case '\t': escaped += "\\t"; break;
-            default:
-                if (character < 0x20) {
-                    escaped += "\\u00";
-                    escaped += hex[(character >> 4) & 0x0f];
-                    escaped += hex[character & 0x0f];
-                } else {
-                    escaped += static_cast<char>(character);
-                }
-        }
-    }
-    return escaped;
-}
 
 std::vector<std::string> parse_tsv_record(const std::string& line) {
     std::vector<std::string> fields;
@@ -113,9 +91,14 @@ Arguments parse_arguments(int argc, char** argv) {
         const std::string option = argv[index];
         if (option == "--help") {
             std::cout << "Usage: benchmark_qwen3_asr_upstream --model PATH --corpus DIR "
-                "--output JSONL --language-config CODE --language NAME "
+                "--output JSONL "
+                "[--language-config CODE | --all-language-configs] "
                 "[--threads N] [--limit N] [--warmups N]\n";
             std::exit(0);
+        }
+        if (option == "--all-language-configs") {
+            arguments.all_language_configs = true;
+            continue;
         }
         if (index + 1 >= argc) {
             throw std::invalid_argument("missing value for " + option);
@@ -127,8 +110,6 @@ Arguments parse_arguments(int argc, char** argv) {
             arguments.corpus = path_from_utf8(value);
         } else if (option == "--output") {
             arguments.output = path_from_utf8(value);
-        } else if (option == "--language") {
-            arguments.language = value;
         } else if (option == "--language-config") {
             arguments.language_config = value;
         } else if (option == "--threads") {
@@ -161,8 +142,10 @@ Arguments parse_arguments(int argc, char** argv) {
     if (arguments.model.empty() || arguments.corpus.empty() || arguments.output.empty()) {
         throw std::invalid_argument("--model, --corpus, and --output are required");
     }
-    if (arguments.language.empty() || arguments.language_config.empty()) {
-        throw std::invalid_argument("--language and --language-config must be non-empty");
+    if (!arguments.all_language_configs && arguments.language_config.empty()) {
+        throw std::invalid_argument(
+            "--language-config is required unless "
+            "--all-language-configs is set");
     }
     return arguments;
 }
@@ -294,7 +277,9 @@ int main(int argc, char** argv) {
             throw std::runtime_error("output directory does not exist");
         }
 
-        auto samples = read_manifest(arguments.corpus, arguments.language_config);
+        auto samples = read_manifest(
+            arguments.corpus,
+            arguments.all_language_configs ? "" : arguments.language_config);
         if (arguments.limit != 0 && samples.size() > arguments.limit) {
             samples.resize(arguments.limit);
         }
@@ -308,7 +293,6 @@ int main(int argc, char** argv) {
             std::chrono::steady_clock::now() - model_load_start).count();
 
         qwen3_asr::transcribe_params parameters;
-        parameters.language = arguments.language;
         parameters.n_threads = arguments.threads;
         parameters.print_progress = false;
         parameters.print_timing = false;
@@ -372,6 +356,9 @@ int main(int argc, char** argv) {
                     result.t_decode_ms;
                 const auto other_inference_ms = std::max<std::int64_t>(
                     0, result.t_total_ms - stage_total_ms);
+                const auto transcript = extract_transcript(result.text);
+                bool hypothesis_utf8_valid = true;
+                const auto hypothesis = json_escape(transcript, &hypothesis_utf8_valid);
                 output << "{\"status\":\"ok\",\"engine\":\"qwen3-asr-cpp-upstream\""
                     << ",\"reference_revision\":\"" << QWEN3_ASR_CPP_COMMIT
                     << "\",\"ggml_revision\":\"" << QWEN3_ASR_CPP_GGML_COMMIT
@@ -379,11 +366,13 @@ int main(int argc, char** argv) {
                     << "\",\"model\":\"" << json_escape(path_to_utf8(arguments.model.filename()))
                     << "\",\"language_config\":\"" << json_escape(sample.language_config)
                     << "\",\"language\":\"" << json_escape(sample.language)
-                    << "\",\"prompt_language\":\"" << json_escape(arguments.language)
-                    << "\",\"sentence_id\":\"" << json_escape(sample.sentence_id)
+                    << "\",\"language_mode\":\"automatic\""
+                    << ",\"sentence_id\":\"" << json_escape(sample.sentence_id)
                     << "\",\"reference\":\"" << json_escape(sample.reference)
-                    << "\",\"hypothesis\":\"" << json_escape(extract_transcript(result.text))
-                    << "\",\"elapsed_ms\":" << elapsed_ms
+                    << "\",\"hypothesis\":\"" << hypothesis
+                    << "\",\"hypothesis_utf8_valid\":"
+                    << (hypothesis_utf8_valid ? "true" : "false")
+                    << ",\"elapsed_ms\":" << elapsed_ms
                     << ",\"audio_seconds\":" << audio_seconds
                     << ",\"rtf\":" << elapsed_ms / (audio_seconds * 1000.0)
                     << ",\"audio_load_ms\":" << audio_load_ms
@@ -406,6 +395,9 @@ int main(int argc, char** argv) {
                 output << "{\"status\":\"error\",\"engine\":\"qwen3-asr-cpp-upstream\""
                     << ",\"reference_revision\":\"" << QWEN3_ASR_CPP_COMMIT
                     << "\",\"ggml_revision\":\"" << QWEN3_ASR_CPP_GGML_COMMIT
+                    << "\",\"language_mode\":\"automatic\""
+                    << ",\"language_config\":\"" << json_escape(sample.language_config)
+                    << "\",\"language\":\"" << json_escape(sample.language)
                     << "\",\"sentence_id\":\"" << json_escape(sample.sentence_id)
                     << "\",\"reference\":\"" << json_escape(sample.reference)
                     << "\",\"hypothesis\":\"\",\"error\":\""

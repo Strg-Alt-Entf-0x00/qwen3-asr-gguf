@@ -1,4 +1,5 @@
 #include "benchmark_audio_wav.h"
+#include "benchmark_json.h"
 #include "qwen3_asr.h"
 
 #include <algorithm>
@@ -16,12 +17,15 @@
 
 namespace {
 
+using qwen3_asr::benchmark::json_escape;
+
 struct Arguments {
     std::filesystem::path model;
     std::filesystem::path corpus;
     std::filesystem::path output;
     std::string language;
     std::string language_config;
+    bool language_from_manifest = false;
     int threads = 1;
     std::size_t limit = 0;
     std::size_t warmups = 1;
@@ -34,31 +38,6 @@ struct Sample {
     std::filesystem::path audio;
     std::string reference;
 };
-
-std::string json_escape(const std::string& value) {
-    static constexpr char hex[] = "0123456789abcdef";
-    std::string escaped;
-    for (const unsigned char character : value) {
-        switch (character) {
-            case '"': escaped += "\\\""; break;
-            case '\\': escaped += "\\\\"; break;
-            case '\b': escaped += "\\b"; break;
-            case '\f': escaped += "\\f"; break;
-            case '\n': escaped += "\\n"; break;
-            case '\r': escaped += "\\r"; break;
-            case '\t': escaped += "\\t"; break;
-            default:
-                if (character < 0x20) {
-                    escaped += "\\u00";
-                    escaped += hex[(character >> 4) & 0x0f];
-                    escaped += hex[character & 0x0f];
-                } else {
-                    escaped += static_cast<char>(character);
-                }
-        }
-    }
-    return escaped;
-}
 
 std::vector<std::string> parse_tsv_record(const std::string& line) {
     std::vector<std::string> fields;
@@ -95,6 +74,10 @@ Arguments parse_arguments(int argc, char** argv) {
     Arguments arguments;
     for (int index = 1; index < argc; ++index) {
         const std::string option = argv[index];
+        if (option == "--language-from-manifest") {
+            arguments.language_from_manifest = true;
+            continue;
+        }
         if (index + 1 >= argc) {
             throw std::invalid_argument("missing value for " + option);
         }
@@ -145,8 +128,11 @@ Arguments parse_arguments(int argc, char** argv) {
     if (arguments.model.empty() || arguments.corpus.empty() || arguments.output.empty()) {
         throw std::invalid_argument("--model, --corpus, and --output are required");
     }
-    if (arguments.language.empty() || arguments.language_config.empty()) {
-        throw std::invalid_argument("--language and --language-config must be non-empty");
+    if (!arguments.language_from_manifest &&
+        (arguments.language.empty() || arguments.language_config.empty())) {
+        throw std::invalid_argument(
+            "--language and --language-config are required unless "
+            "--language-from-manifest is set");
     }
     return arguments;
 }
@@ -266,7 +252,8 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--help") {
             std::cout << "Usage: benchmark_qwen3_asr --model PATH --corpus DIR "
-                "--output JSONL --language-config CODE --language NAME "
+                "--output JSONL "
+                "[--language-config CODE --language NAME | --language-from-manifest] "
                 "[--threads N] [--limit N] [--warmups N]\n";
             return 0;
         }
@@ -294,6 +281,9 @@ int main(int argc, char** argv) {
 
         double warmup_ms = 0.0;
         for (std::size_t index = 0; index < arguments.warmups; ++index) {
+            if (arguments.language_from_manifest) {
+                parameters.language = samples.front().language;
+            }
             const auto warmup_start = std::chrono::steady_clock::now();
             const auto audio = qwen3_asr::benchmark::read_mono_16khz_wav(samples.front().audio);
             if (audio.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
@@ -318,6 +308,9 @@ int main(int argc, char** argv) {
         for (const auto& sample : samples) {
             const auto start = std::chrono::steady_clock::now();
             try {
+                if (arguments.language_from_manifest) {
+                    parameters.language = sample.language;
+                }
                 const auto audio_load_start = std::chrono::steady_clock::now();
                 const auto audio = qwen3_asr::benchmark::read_mono_16khz_wav(sample.audio);
                 const auto audio_load_ms = std::chrono::duration<double, std::milli>(
@@ -337,16 +330,21 @@ int main(int argc, char** argv) {
                     transcription.t_encode_ms + transcription.t_decode_ms;
                 const auto other_inference_ms = std::max<std::int64_t>(
                     0, transcription.t_total_ms - stage_total_ms);
+                bool hypothesis_utf8_valid = true;
+                const auto hypothesis = json_escape(
+                    transcription.text, &hypothesis_utf8_valid);
                 output << "{\"status\":\"ok\",\"engine\":\"qwen3-asr-native\""
                     << ",\"benchmark_version\":\"" << QWEN3_ASR_BENCHMARK_VERSION
                     << "\",\"language_config\":\""
                     << json_escape(sample.language_config)
                     << "\",\"language\":\"" << json_escape(sample.language)
-                    << "\",\"prompt_language\":\"" << json_escape(arguments.language)
+                    << "\",\"prompt_language\":\"" << json_escape(parameters.language)
                     << "\",\"sentence_id\":\"" << json_escape(sample.sentence_id)
                     << "\",\"reference\":\"" << json_escape(sample.reference)
-                    << "\",\"hypothesis\":\"" << json_escape(transcription.text)
-                    << "\",\"detected_language\":\"" << json_escape(transcription.language)
+                    << "\",\"hypothesis\":\"" << hypothesis
+                    << "\",\"hypothesis_utf8_valid\":"
+                    << (hypothesis_utf8_valid ? "true" : "false")
+                    << ",\"detected_language\":\"" << json_escape(transcription.language)
                     << "\",\"elapsed_ms\":" << elapsed
                     << ",\"audio_seconds\":" << duration_seconds
                     << ",\"rtf\":" << elapsed / (duration_seconds * 1000.0)
