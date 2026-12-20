@@ -1,5 +1,10 @@
 # Qwen3-ASR GGUF
 
+[![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](CMakeLists.txt)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
+[![CI](https://github.com/Strg-Alt-Entf-0x00/qwen3-asr-gguf/actions/workflows/ci.yml/badge.svg)](https://github.com/Strg-Alt-Entf-0x00/qwen3-asr-gguf/actions/workflows/ci.yml)
+[![C++ standard](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](CMakeLists.txt)
+
 Standalone C++20 component for offline Qwen3-ASR transcription and Qwen3
 ForcedAligner word timestamps. The native runtime builds against GGML commit
 `1b7fc2e968acd728a254926a97e673ce375e0942` (v1.3.0).
