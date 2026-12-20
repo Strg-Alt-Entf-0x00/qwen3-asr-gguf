@@ -4,6 +4,15 @@ Standalone C++20 component for offline Qwen3-ASR transcription and Qwen3
 ForcedAligner word timestamps. The native runtime builds against GGML commit
 `1b7fc2e968acd728a254926a97e673ce375e0942` (v1.3.0).
 
+## Contents
+
+- [Supported models](#supported-models)
+- [Build and test](#build-and-test)
+- [Download models](#download-models)
+- [Benchmark](#benchmark)
+- [C++ API](#c-api)
+- [Licensing](#licensing)
+
 ## Supported models
 
 - Qwen3-ASR 0.6B and 1.7B
@@ -19,15 +28,6 @@ This component does not run an HTTP server or decode audio files in its
 library API. Applications provide normalized mono `float` PCM at 16 kHz.
 Audio decoding, channel conversion, and resampling belong in the host
 application.
-
-## Contents
-
-- [Supported models](#supported-models)
-- [Build and test](#build-and-test)
-- [Download models](#download-models)
-- [Benchmark](#benchmark)
-- [C++ API](#c-api)
-- [Licensing](#licensing)
 
 ## Build and test
 
