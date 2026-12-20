@@ -228,8 +228,8 @@ Pinned reference implementations are fetched only when explicitly requested:
 
 The script checks out the exact revisions listed in
 [`benchmarks/reference-sources.json`](benchmarks/reference-sources.json) under
-`.builds/benchmark-deps/references/`. Normal configure, build, and package
-commands do not access the network. The official Qwen Python implementation is
+an ignored local cache. Normal configure, build, and package commands do not
+access the network. The official Qwen Python implementation is
 the independent reference. The pinned C++ source is retained for provenance,
 but is not an independent baseline because this runtime derives from it.
 Qwen's official repository currently documents Python inference; the pinned
@@ -241,15 +241,14 @@ corpus explicitly:
 
 ```powershell
 .\benchmarks\setup_reference_python.ps1
-python .\benchmarks\prepare_librispeech_test_clean.py
+$benchmarkData = Join-Path $env:TEMP "qwen3-asr-benchmark-data"
+python .\benchmarks\prepare_librispeech_test_clean.py --data-root $benchmarkData
 ```
 
 The corpus is downloaded from OpenSLR, checked against its published MD5, and
-converted to mono 16 kHz PCM16 WAV under
-`.builds/benchmark-data/librispeech/test-clean-wav/`. Pass `--data-root` to the
-preparation script to use a different local data directory. LibriSpeech is
-licensed under CC BY 4.0; downloaded data stays in ignored build data and is
-not included in source or release packages.
+converted to mono 16 kHz PCM16 WAV under the supplied local data root.
+LibriSpeech is licensed under CC BY 4.0; downloaded data stays in ignored local
+data and is not included in source or release packages.
 
 ### Multilingual FLEURS test set
 
@@ -258,19 +257,20 @@ the selected German, Spanish, Mandarin, Japanese, Arabic, French, Hindi,
 Russian, and Korean configurations with:
 
 ```powershell
-& .\.builds\benchmark-deps\official-python\Scripts\python.exe `
-  .\benchmarks\prepare_fleurs.py
+$referencePython = "<path-to-python-created-by-setup-script>"
+$fleursData = Join-Path $env:TEMP "qwen3-asr-fleurs-data"
+& $referencePython .\benchmarks\prepare_fleurs.py --data-root $fleursData
 ```
 
 The script downloads only those nine test configurations, records each
 Parquet source and SHA-256 in `dataset-info.json`, and writes a shared
-mono 16 kHz PCM16 corpus under `.builds/benchmark-data/fleurs/test-wav/`.
+mono 16 kHz PCM16 corpus under the supplied local data root.
 The manifest is deterministically mixed by sample ID so limited pilot runs
 cover multiple languages rather than only the first language in the list.
 Source audio is decoded as float32 before PCM16 conversion; silent source
 samples are rejected instead of being silently truncated to zero.
 FLEURS is licensed under CC BY 4.0; data and generated WAV files stay in the
-ignored build directory. The preparation step requires `pyarrow` and
+ignored local data directory. The preparation step requires `pyarrow` and
 `soundfile` in the benchmark Python environment.
 
 ### Build and run the native benchmark
@@ -335,7 +335,12 @@ path must point to the official Safetensors checkpoint, and the native model
 path to a GGUF converted from that same checkpoint.
 
 ```powershell
-$results = ".builds\benchmark-results\librispeech-test-clean"
+$results = Join-Path $env:TEMP "qwen3-asr-benchmark-results"
+$corpus = "<path-to-prepared-corpus>"
+$nativeModel = "<path-to-converted-model.gguf>"
+$officialModel = "<path-to-official-safetensors-checkpoint>"
+$referenceSource = "<path-to-fetched-official-reference>"
+$referencePython = "<path-to-reference-python>"
 New-Item -ItemType Directory -Force $results | Out-Null
 $nativeOutput = "$results\native-cuda-pilot.jsonl"
 $officialOutput = "$results\official-python-pilot.jsonl"
@@ -343,8 +348,8 @@ $officialOutput = "$results\official-python-pilot.jsonl"
 .\build.ps1 -Backend CUDA -CudaArchitectures 86 -Benchmarks `
   -Target benchmark_qwen3_asr -RunTarget `
   -TargetArguments @(
-    "--model", ".models\gguf\qwen3-asr-0.6b-f16.gguf",
-    "--corpus", ".builds\benchmark-data\librispeech\test-clean-wav",
+    "--model", $nativeModel,
+    "--corpus", $corpus,
     "--output", $nativeOutput,
     "--language-config", "en_us",
     "--language", "English",
@@ -353,11 +358,11 @@ $officialOutput = "$results\official-python-pilot.jsonl"
     "--limit", "20"
   )
 
-& .\.builds\benchmark-deps\official-python\Scripts\python.exe `
+& $referencePython `
   .\benchmarks\benchmark_qwen3_asr_official.py `
-  --reference-source .\.builds\benchmark-deps\references\qwen3-asr-official `
-  --model .models\py\Qwen3-ASR-0.6B `
-  --corpus .builds\benchmark-data\librispeech\test-clean-wav `
+  --reference-source $referenceSource `
+  --model $officialModel `
+  --corpus $corpus `
   --output $officialOutput `
   --language-config en_us --language English `
   --threads 4 --warmups 2 --limit 20
@@ -376,7 +381,7 @@ meaningful for those writing systems. Multi-language reports include separate
 scores and latency statistics per language. The summarizer uses only the
 Python standard library. Run each engine again with a new output filename and
 without `--limit` for a full-corpus comparison; benchmark outputs and
-downloaded data remain under ignored `.builds/`.
+downloaded data remain in ignored local directories.
 
 ### Process startup and resource profile
 
@@ -384,16 +389,16 @@ For a fresh-process first-inference and memory profile, run one sample without
 warmups. Use a new results and profile filename for each model:
 
 ```powershell
-$results = ".builds\benchmark-results\resource-profile"
+$results = Join-Path $env:TEMP "qwen3-asr-resource-profile"
 New-Item -ItemType Directory -Force $results | Out-Null
 .\benchmarks\profile_benchmark_process.ps1 `
-  -Executable ".builds\CUDA\Release\benchmarks\Release\benchmark_qwen3_asr.exe" `
+  -Executable "<path-to-built-benchmark-executable>" `
   -WorkingDirectory (Get-Location).Path `
   -ResultsPath "$results\native-first-run.jsonl" `
   -ProfilePath "$results\native-first-run-profile.json" `
   -Arguments @(
-    "--model", ".models\gguf\qwen3-asr-0.6b-f16.gguf",
-    "--corpus", ".builds\benchmark-data\fleurs\test-wav",
+    "--model", "<path-to-model.gguf>",
+    "--corpus", "<path-to-prepared-corpus>",
     "--output", "$results\native-first-run.jsonl",
     "--language-config", "de_de",
     "--language", "German",
@@ -443,12 +448,14 @@ detection. Its results are useful as a separate baseline, but are not a
 prompt-matched comparison with this runtime or the official Python runner.
 
 ```powershell
-$results = ".builds\benchmark-results\librispeech-test-clean"
+$results = Join-Path $env:TEMP "qwen3-asr-benchmark-results"
+$model = "<path-to-converted-model.gguf>"
+$corpus = "<path-to-prepared-corpus>"
 New-Item -ItemType Directory -Force $results | Out-Null
 
 .\benchmarks\run_upstream_cpp_benchmark.ps1 `
-  -ModelPath ".models\gguf\qwen3-asr-0.6b-f16.gguf" `
-  -CorpusPath ".builds\benchmark-data\librispeech\test-clean-wav" `
+  -ModelPath $model `
+  -CorpusPath $corpus `
   -OutputPath "$results\upstream-cpp-0.6b-f16-cuda-full.jsonl" `
   -LanguageConfig en_us `
   -Backend CUDA -CudaArchitectures 86 -Threads 4 -Warmups 2
@@ -471,21 +478,25 @@ an explicit recognition prompt, so the nine FLEURS configurations run in one
 model process per implementation:
 
 ```powershell
-$results = ".builds\benchmark-results\fleurs"
+$results = Join-Path $env:TEMP "qwen3-asr-fleurs-results"
+$nativeExecutable = "<path-to-built-benchmark-executable>"
+$referencePython = "<path-to-reference-python>"
+$referenceSource = "<path-to-fetched-official-reference>"
+$officialModel = "<path-to-official-safetensors-checkpoint>"
+$model = "<path-to-converted-model.gguf>"
+$corpus = "<path-to-prepared-corpus>"
 New-Item -ItemType Directory -Force $results | Out-Null
 $nativeOutput = "$results\native-0.6b-f16-cuda.jsonl"
 $pythonOutput = "$results\official-python-0.6b-f16-cuda.jsonl"
-$corpus = ".builds\benchmark-data\fleurs\test-wav"
-$model = ".models\gguf\qwen3-asr-0.6b-f16.gguf"
 
-& ".builds\CUDA\Release\benchmarks\Release\benchmark_qwen3_asr.exe" `
+& $nativeExecutable `
   --model $model --corpus $corpus --output $nativeOutput `
   --language-from-manifest --threads 4 --warmups 2
 
-& ".builds\benchmark-deps\official-python\Scripts\python.exe" `
+& $referencePython `
   .\benchmarks\benchmark_qwen3_asr_official.py `
-  --reference-source .builds\benchmark-deps\references\qwen3-asr-official `
-  --model .models\py\Qwen3-ASR-0.6B `
+  --reference-source $referenceSource `
+  --model $officialModel `
   --corpus $corpus --output $pythonOutput `
   --language-from-manifest --threads 4 --warmups 2
 
@@ -613,10 +624,8 @@ statistical comparison. The native runtime uses GGML v1.3.0
 GGML v0.17.0 (`9be313313c8ecb9488911bd64550190e3ed80f38`). The Python reference
 uses PyTorch 2.11.0+cu128, while both C++ CUDA builds use CUDA Toolkit 13.3.
 These differences mean the results compare complete configured stacks rather
-than isolating only the ASR implementation. The full machine-readable results
-are generated locally at
-`.builds/benchmark-results/librispeech-test-clean/three-engine-detailed-full-summary.json`;
-the build-results directory is intentionally ignored by Git.
+than isolating only the ASR implementation. Full machine-readable results are
+generated locally and are intentionally not included in the repository.
 
 ## C++ API
 
