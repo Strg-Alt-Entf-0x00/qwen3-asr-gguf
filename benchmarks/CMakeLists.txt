@@ -3,7 +3,7 @@ add_executable(benchmark_qwen3_asr
     benchmark_qwen3_asr.cpp
 )
 target_include_directories(benchmark_qwen3_asr PRIVATE
-    "${CMAKE_SOURCE_DIR}/src/core"
+    "${PROJECT_SOURCE_DIR}/src/core"
 )
 target_link_libraries(benchmark_qwen3_asr PRIVATE qwen3_asr_core)
 target_compile_features(benchmark_qwen3_asr PRIVATE cxx_std_20)
