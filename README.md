@@ -513,7 +513,8 @@ references, but automatic language detection; do not treat it as a
 prompt-matched accuracy comparison.
 Native benchmark JSONL replaces malformed hypothesis UTF-8 with U+FFFD and
 records `hypothesis_utf8_valid`; summaries report how many hypotheses required
-that repair.
+that repair. The optional `--include-output-token-ids` benchmark flag records
+generated token IDs for diagnosis; leave it off for timing runs.
 
 ### Multilingual results on the available RTX 3060
 
@@ -545,6 +546,11 @@ but its API automatically detects language; its scores are not prompt-matched.
 Q8_0 retained F16-like pilot quality at lower latency; Q4_1 was faster but
 had noticeably higher error, especially at 0.6B. The 0.6B Q4_1 pilot also
 contained two hypotheses with malformed UTF-8, which the JSONL records flag.
+On those same two samples, F16 and Q8_0 generated identical, valid token
+sequences, while Q4_1 generated different sequences that also decode to
+replacement characters with the official Transformers tokenizer. This points
+to quantized-model output quality rather than a JSON serialization issue;
+Q4_1 remains a lower-quality tradeoff, not a recommended default.
 
 ### CPU fallback thread scaling
 

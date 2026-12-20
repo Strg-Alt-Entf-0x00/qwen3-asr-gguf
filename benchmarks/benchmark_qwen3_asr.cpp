@@ -26,6 +26,7 @@ struct Arguments {
     std::string language;
     std::string language_config;
     bool language_from_manifest = false;
+    bool include_output_token_ids = false;
     int threads = 1;
     std::size_t limit = 0;
     std::size_t warmups = 1;
@@ -76,6 +77,10 @@ Arguments parse_arguments(int argc, char** argv) {
         const std::string option = argv[index];
         if (option == "--language-from-manifest") {
             arguments.language_from_manifest = true;
+            continue;
+        }
+        if (option == "--include-output-token-ids") {
+            arguments.include_output_token_ids = true;
             continue;
         }
         if (index + 1 >= argc) {
@@ -254,7 +259,8 @@ int main(int argc, char** argv) {
             std::cout << "Usage: benchmark_qwen3_asr --model PATH --corpus DIR "
                 "--output JSONL "
                 "[--language-config CODE --language NAME | --language-from-manifest] "
-                "[--threads N] [--limit N] [--warmups N]\n";
+                "[--threads N] [--limit N] [--warmups N] "
+                "[--include-output-token-ids]\n";
             return 0;
         }
         const Arguments arguments = parse_arguments(argc, argv);
@@ -354,8 +360,18 @@ int main(int argc, char** argv) {
                     << ",\"text_decode_ms\":" << transcription.t_decode_ms
                     << ",\"other_inference_ms\":" << other_inference_ms
                     << ",\"inference_ms\":" << transcription.t_total_ms
-                    << ",\"tokens_generated\":" << transcription.tokens.size()
-                    << ",\"model_load_ms\":" << model_load_ms
+                    << ",\"tokens_generated\":" << transcription.tokens.size();
+                if (arguments.include_output_token_ids) {
+                    output << ",\"output_token_ids\":[";
+                    for (std::size_t index = 0; index < transcription.tokens.size(); ++index) {
+                        if (index != 0) {
+                            output << ',';
+                        }
+                        output << transcription.tokens[index];
+                    }
+                    output << ']';
+                }
+                output << ",\"model_load_ms\":" << model_load_ms
                     << ",\"warmup_ms\":" << warmup_ms
                     << ",\"warmups\":" << arguments.warmups
                     << ",\"threads\":" << arguments.threads
