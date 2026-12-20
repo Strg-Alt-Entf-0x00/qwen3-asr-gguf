@@ -286,6 +286,24 @@ recorded and cause a non-zero exit status. Model-load and warm-up times are
 reported separately. The benchmark target is not installed or included in
 release packages.
 
+For C++ runs, each successful JSONL record includes:
+
+| Field | Meaning |
+|---|---|
+| `audio_load_ms` | WAV reading and decoding |
+| `mel_ms` | Log-mel spectrogram generation |
+| `audio_encode_ms` | Audio encoder |
+| `text_decode_ms` | Autoregressive text decoding |
+| `other_inference_ms` | Remaining runtime work, including output parsing |
+| `inference_ms` | Runtime-reported end-to-end inference time |
+| `tokens_generated` | Number of output tokens |
+
+`elapsed_ms` covers audio loading plus inference; model loading and warmups are
+separate. The C++ runtime reports stage durations in whole milliseconds, so
+per-sample values can round to zero for short operations; corpus averages and
+percentiles are more useful. The Python runner separates audio loading from
+inference but does not currently expose internal model-stage timings.
+
 ### Compare against the official Python implementation
 
 To compare the native engine with the pinned official Python implementation,
@@ -367,16 +385,36 @@ must remain clean; fetch it with `fetch_reference_sources.ps1` if needed.
 
 ### Local benchmark snapshot
 
-One full-corpus run on an NVIDIA GeForce RTX 3060, using the same 0.6B F16
-GGUF model, 2,620 LibriSpeech test-clean samples, 4 threads, and 2 warmups,
-produced the following results. Per-sample latency includes WAV loading and
-inference; model loading is excluded.
+One full-corpus run on an NVIDIA GeForce RTX 3060, using the same original
+Qwen3-ASR-0.6B checkpoint (F16; GGUF-converted for the C++ runtimes), 2,620
+LibriSpeech test-clean samples, 4 threads, and 2 warmups, produced the
+following results. Per-sample latency includes WAV loading and inference;
+model loading is excluded.
 
 | Implementation | WER | Mean latency | p95 latency | Aggregate RTF | Failures |
 |---|---:|---:|---:|---:|---:|
-| This native runtime (CUDA) | 2.79% | 271 ms | 587 ms | 0.0365 | 0 |
-| Official Qwen Python (CUDA) | 2.82% | 825 ms | 1,893 ms | 0.1111 | 0 |
-| Third-party C++ upstream (CUDA) | 3.03% | 236 ms | 506 ms | 0.0318 | 0 |
+| This native runtime (CUDA) | 2.79% | 201 ms | 461 ms | 0.0271 | 0 |
+| Official Qwen Python (CUDA) | 2.82% | 643 ms | 1,441 ms | 0.0867 | 0 |
+| Third-party C++ upstream (CUDA) | 3.03% | 236 ms | 511 ms | 0.0318 | 0 |
+
+Mean per-sample stage timings from the same full-corpus run:
+
+| Stage | Native runtime | Official Python | C++ upstream |
+|---|---:|---:|---:|
+| WAV load and decode | 0.3 ms | 0.4 ms | 0.3 ms |
+| Log-mel spectrogram | 1.1 ms | Not exposed | 13.3 ms |
+| Audio encoder | 12.1 ms | Not exposed | 12.4 ms |
+| Text decoder | 187.5 ms | Not exposed | 210.3 ms |
+| Total inference, excluding WAV load | 200.8 ms | 643.0 ms | 236.0 ms |
+
+The native run generated 64,539 tokens (131.4 decode tokens/s); the upstream
+C++ run generated 72,245 (131.1 tokens/s). Different output token counts are
+one reason to interpret decode-time comparisons alongside WER and transcripts.
+The official Python runner currently exposes audio-loading and total-inference
+timings only; it does not report internal model stages.
+In this native run, text decoding accounted for about 93% of internal
+inference time, making it the clearest optimization target; mel generation
+accounted for about 0.6%.
 
 This is a single local run, not a general performance claim or a repeated-run
 statistical comparison. The native runtime uses GGML v1.3.0
@@ -385,7 +423,9 @@ GGML v0.17.0 (`9be313313c8ecb9488911bd64550190e3ed80f38`). The Python reference
 uses PyTorch 2.11.0+cu128, while both C++ CUDA builds use CUDA Toolkit 13.3.
 These differences mean the results compare complete configured stacks rather
 than isolating only the ASR implementation. The full machine-readable results
-are generated under ignored `.builds/benchmark-results/`.
+are generated locally at
+`.builds/benchmark-results/librispeech-test-clean/three-engine-detailed-full-summary.json`;
+the build-results directory is intentionally ignored by Git.
 
 ## C++ API
 

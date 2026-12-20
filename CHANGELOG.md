@@ -15,6 +15,8 @@
   performance metrics.
 - Added an opt-in runner for measuring the pinned third-party C++ upstream
   implementation through its API, keeping model loading outside sample timing.
+- Added audio-load, mel, encoder, decoder, and generated-token timing details
+  to native benchmark results and summaries.
 - Fixed Windows drive-letter case differences from triggering unnecessary
   CMake build-directory recreation.
 - Added the native Qwen3-ASR and ForcedAligner GGUF runtime on pinned GGML
