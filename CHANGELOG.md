@@ -8,6 +8,8 @@
 - Added language-aware WER/CER summaries and per-language latency metrics;
   Chinese and Japanese use CER as their primary accuracy measure. Malformed
   hypothesis UTF-8 is repaired and counted in benchmark summaries.
+- Added fresh-process RAM/GPU profiling for the pinned C++ upstream benchmark
+  runner and documented its automatic-language-detection limitation.
 - Added an optional native benchmark under `benchmarks/`, with explicit model,
   corpus, and output paths; benchmark targets remain outside release packages.
 - Organized offline C++ tests under `tests/unit/`, separated the installed

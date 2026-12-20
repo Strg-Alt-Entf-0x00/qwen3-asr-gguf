@@ -370,6 +370,64 @@ python .\benchmarks\summarize_benchmark.py `
 
 The summary checks that all runs contain the same sample IDs and references,
 then reports WER, CER, latency percentiles, aggregate real-time factor, stage
+averages where available, and failures. For Chinese and Japanese, it uses CER
+as the primary accuracy measure because whitespace-delimited WER is not
+meaningful for those writing systems. Multi-language reports include separate
+scores and latency statistics per language. The summarizer uses only the
+Python standard library. Run each engine again with a new output filename and
+without `--limit` for a full-corpus comparison; benchmark outputs and
+downloaded data remain under ignored `.builds/`.
+
+### Process startup and resource profile
+
+For a fresh-process first-inference and memory profile, run one sample without
+warmups. Use a new results and profile filename for each model:
+
+```powershell
+$results = ".builds\benchmark-results\resource-profile"
+New-Item -ItemType Directory -Force $results | Out-Null
+.\benchmarks\profile_benchmark_process.ps1 `
+  -Executable ".builds\CUDA\Release\benchmarks\Release\benchmark_qwen3_asr.exe" `
+  -WorkingDirectory (Get-Location).Path `
+  -ResultsPath "$results\native-first-run.jsonl" `
+  -ProfilePath "$results\native-first-run-profile.json" `
+  -Arguments @(
+    "--model", ".models\gguf\qwen3-asr-0.6b-f16.gguf",
+    "--corpus", ".builds\benchmark-data\fleurs\test-wav",
+    "--output", "$results\native-first-run.jsonl",
+    "--language-config", "de_de",
+    "--language", "German",
+    "--threads", "4",
+    "--warmups", "0",
+    "--limit", "1"
+  )
+```
+
+The profile records process-tree wall/CPU time and sampled aggregate
+working-set/private memory, plus model-load/first-sample timings and sampled
+GPU utilization, temperature, power, and device-wide VRAM. On this Windows setup,
+`nvidia-smi` cannot attribute VRAM to the benchmark process, so GPU memory is
+the whole-device baseline and peak (other desktop processes may affect it).
+This is a fresh-process start with the operating-system file cache as-is, not
+a guaranteed cold-disk measurement. Use unprofiled full runs for the cleanest
+latency comparison.
+
+One-sample LibriSpeech fresh-process profiles on this RTX 3060 (four CPU
+threads):
+
+| Engine / model | Model load | First sample | Peak working set | Peak private bytes | Device-wide VRAM delta |
+|---|---:|---:|---:|---:|---:|
+| Native CUDA, 0.6B F16 | 802 ms | 383 ms | 1.72 GiB | 3.65 GiB | 2.25 GiB |
+| Native CUDA, 0.6B Q8_0 | 3,315 ms | 404 ms | 1.39 GiB | 3.20 GiB | 1.38 GiB |
+| Native CUDA, 0.6B Q4_1 | 2,736 ms | 368 ms | 1.23 GiB | 2.97 GiB | 1.58 GiB |
+| Official Python CUDA, 0.6B F16 | 1,306 ms | 1,235 ms | 2.04 GiB | 5.49 GiB | 1.95 GiB |
+| Native CUDA, 1.7B F16 | 11,129 ms | 841 ms | 4.10 GiB | 6.35 GiB | 4.97 GiB |
+| Native CUDA, 1.7B Q8_0 | 7,466 ms | 729 ms | 2.98 GiB | 4.93 GiB | 3.27 GiB |
+| Native CUDA, 1.7B Q4_1 | 5,884 ms | 430 ms | 2.45 GiB | 4.27 GiB | 2.43 GiB |
+| Official Python CUDA, 1.7B F16 | 11,728 ms | 1,927 ms | 4.91 GiB | 9.92 GiB | 4.58 GiB |
+
+These are individual first-sample observations, not steady-state latency.
+VRAM deltas are whole-device samples and can include other GPU users.
 
 ### Third-party C++ upstream baseline
 
